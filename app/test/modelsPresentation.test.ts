@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { afterEach, expect, it, vi } from 'vitest'
 import { LOCALES, setLanguage, t } from '../src/shared/i18n'
 import type { LocalModel, ModelInventory } from '../src/shared/models'
+import type { OpenVinoStatus } from '../src/shared/openvino'
 import { ModelsSettings, modelSize } from '../src/renderer/src/components/ModelsSettings'
 
 const state = vi.hoisted(() => ({ inventory: undefined as ModelInventory | undefined, selected: undefined as LocalModel | undefined, call: 0 }))
@@ -21,9 +22,9 @@ vi.mock('../src/renderer/src/components/Modal', () => ({
 }))
 afterEach(() => { setLanguage('en'); state.inventory = undefined; state.selected = undefined; state.call = 0 })
 const model: LocalModel = { id: 'notes', name: 'Example model', purpose: 'Writes summaries and answers questions.', bytes: 5150000000, inUse: false }
-function render(rows: LocalModel[], selected?: LocalModel) {
+function render(rows: LocalModel[], selected?: LocalModel, ovStatus?: OpenVinoStatus) {
   state.inventory = { models: rows, bytes: rows.reduce((n, m) => n + m.bytes, 0) }; state.selected = selected; state.call = 0
-  return renderToStaticMarkup(createElement(ModelsSettings))
+  return renderToStaticMarkup(createElement(ModelsSettings, ovStatus ? { initialOvStatus: ovStatus } : {}))
 }
 it('renders actual totals, purpose, usage and the existing accessible download bar', () => {
   const html = render([{ ...model, fraction: 0.42, blocked: 'downloading' }, { ...model, id: 'active', inUse: true, blocked: 'in-use' }])
@@ -51,6 +52,39 @@ it('offers Remove only for the removable row in a mixed list', () => {
   expect(html).not.toContain('aria-label="Remove Current model"')
   expect(html.match(/<button\b/g)).toHaveLength(1)
   expect(html).toContain('aria-label="Remove Example model"')
+})
+it('offers Convert for OpenVINO and Remove OpenVINO only on Whisper models', () => {
+  const whisper: LocalModel = { ...model, id: 'whisper-large-v3-turbo-q5_0', name: 'Whisper large-v3-turbo', isWhisper: true, inUse: true, blocked: 'in-use' }
+  const unconverted = render([whisper])
+  expect(unconverted).toContain('Convert for OpenVINO')
+  expect(unconverted).not.toContain('>Remove<')
+
+  const converted = render([{ ...whisper, openvino: true, inUse: false, blocked: undefined }])
+  expect(converted).toContain('Remove OpenVINO')
+  expect(converted).toContain('>Remove<')
+
+  const converting = render([whisper], undefined, {
+    supported: true,
+    compiled: true,
+    devices: ['CPU', 'NPU'],
+    npuAvailable: true,
+    gpuAvailable: false,
+    cacheDir: '/tmp/ov',
+    cacheBytes: 0,
+    envOverride: null,
+    asrEnvOverride: null,
+    conversion: {
+      state: 'converting',
+      modelId: whisper.id,
+      modelName: whisper.name,
+      step: 17,
+      totalSteps: 34,
+      currentIndex: 1,
+      totalModels: 1,
+    },
+  })
+  expect(converting).toContain('Converting for OpenVINO · 50%')
+  expect(converting).toContain('>Cancel<')
 })
 it('explains removal and offers it only when the current inventory allows it', () => {
   expect(render([model], model)).toContain('Your current models keep working, and Yogurt downloads this one again if needed.')

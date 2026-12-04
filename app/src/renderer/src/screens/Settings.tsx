@@ -1,5 +1,6 @@
 import { MeetingReminderSetting } from '../components/MeetingReminderSetting'
 import { ModelsSettings } from '../components/ModelsSettings'
+import { OpenVinoSettings } from '../components/OpenVinoSettings'
 import type { SettingsSection } from '../../../shared/routes'
 import { TRASH_DAYS } from '../../../shared/trash'
 import { sectionFor, sections } from '../settingsSections'
@@ -10,6 +11,7 @@ import { retryToast, toasts } from '../components/TrashToast'
 import { LoadingContent } from '../components/LoadingContent'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight, Check, ChevronDown, Copy, Download, FileText, Folder, Lock, Upload } from '../components/Icons'
+import type { OpenVinoDevice, SpeechEngine } from '../../../shared/openvino'
 import type { AppVisibility, CalendarStatus, AutoExportState, McpStatus, PermissionKind, PermissionStatus, SetupState, Theme, UpdateStatus } from '../../../shared/types'
 import { notesDownloadText, notesUpgradeSize } from '../notesSetup'
 import { PermissionRow } from '../components/PermissionRow'
@@ -328,6 +330,25 @@ export function Settings({ revision = 0, indexing = false, focus, shortcuts }: {
             <SpokenSetting />
             <Jargon />
           </div>
+          <OpenVinoSettings
+            speechEngine={prefs?.speechEngine}
+            whisperOpenVino={prefs?.whisperOpenVino}
+            whisperOpenVinoDevice={prefs?.whisperOpenVinoDevice}
+            disabled={!prefs}
+            busy={general.busy}
+            onSpeechEngine={(v: SpeechEngine) => void general.save(async () => {
+              await window.yogurt.settings.setSpeechEngine(v)
+              setPrefs(p => p && { ...p, speechEngine: v })
+            }, 'settings-speech-engine-retry')}
+            onToggleOpenVino={(on: boolean) => void general.save(async () => {
+              await window.yogurt.settings.setWhisperOpenVino(on)
+              setPrefs(p => p && { ...p, whisperOpenVino: on })
+            }, 'settings-whisper-openvino-retry')}
+            onOpenVinoDevice={(v: OpenVinoDevice) => void general.save(async () => {
+              await window.yogurt.settings.setWhisperOpenVinoDevice(v)
+              setPrefs(p => p && { ...p, whisperOpenVinoDevice: v })
+            }, 'settings-whisper-openvino-device-retry')}
+          />
           <h2 className="settings-section-heading">{t('Summary')}</h2>
           <div className="settings-group">
             <div className="settings-row">
