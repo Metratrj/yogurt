@@ -212,3 +212,27 @@ it('lists the voice model of Tell speakers apart by its name, in use while that 
     expect(fetching.remove(voices.id)).not.toBe('removed')
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
+
+it('accounts for and removes OpenVINO encoder IR sidecars alongside their parent Whisper model', () => {
+  const r = rig()
+  const whisper = modelFiles(catalog).find(m => m.id === 'whisper-large-v3-turbo-q5_0')!
+  const installed = r.install(whisper)
+  r.put('asr/ggml-large-v3-turbo-encoder-openvino.xml', '<net/>')
+  r.put('asr/ggml-large-v3-turbo-encoder-openvino.bin', 'ov-weights')
+
+  const list = r.storage.list()
+  expect(list.models).toEqual([
+    expect.objectContaining({ id: whisper.id, openvino: true, inUse: false }),
+  ])
+  expect(list.models[0].bytes).toBe('model'.length + whisper.sha256.length + '<net/>'.length + 'ov-weights'.length)
+
+  r.activity.inUse = [installed.path]
+  expect(r.storage.remove(whisper.id)).toBe('in-use')
+
+  r.activity.inUse = []
+  expect(r.storage.remove(whisper.id)).toBe('removed')
+  expect(r.storage.list()).toEqual({ models: [], bytes: 0 })
+  expect(existsSync(join(r.dir, 'asr/ggml-large-v3-turbo-encoder-openvino.xml'))).toBe(false)
+  expect(existsSync(join(r.dir, 'asr/ggml-large-v3-turbo-encoder-openvino.bin'))).toBe(false)
+})
+

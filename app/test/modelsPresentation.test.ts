@@ -33,6 +33,8 @@ it('renders actual totals, purpose, usage and the existing accessible download b
   expect(html).toContain('Downloading · 42%')
   expect(html).toMatch(/class="notes-download-progress" role="progressbar" aria-label="Example model" aria-valuemin="0" aria-valuemax="100" aria-valuenow="42"/)
   expect(html).not.toContain('aria-label="Remove Example model"')
+  expect(render([{ ...model, openvino: true }])).toContain('5.2 GB · OpenVINO')
+  expect(render([model])).not.toContain('OpenVINO')
 })
 it.each([
   { blocked: 'in-use' as const, inUse: true, meta: '5.2 GB · In use' },
