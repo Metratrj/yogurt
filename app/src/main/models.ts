@@ -73,20 +73,33 @@ export function createModelStorage(o: { dir: string; catalog: Catalog; activity(
     const activity = o.activity()
     const inUse = new Set(activity.inUse.map(p => resolve(p)))
     const downloads = new Map([...activity.downloads].map(([p, fraction]) => [resolve(p), fraction]))
-    const entries: { row: LocalModel; files: File[] }[] = []
-    const add = (model: Pick<LocalModel, 'id' | 'name' | 'purpose' | 'openvino'>, owned: File[], using: boolean, fraction?: number) => {
+    const entries: { row: LocalModel; files: File[]; modelPath?: string; verified?: boolean }[] = []
+    const add = (
+      model: Pick<LocalModel, 'id' | 'name' | 'purpose' | 'isWhisper' | 'openvino'>,
+      owned: File[],
+      using: boolean,
+      fraction?: number,
+      extra?: { modelPath?: string; verified?: boolean },
+    ) => {
       owned.forEach(f => files.delete(f.path))
-      entries.push({ files: owned, row: { id: model.id, name: model.name, purpose: model.purpose, bytes: owned.reduce((n, f) => n + f.bytes, 0), inUse: using,
-        ...(model.openvino ? { openvino: true } : {}),
-        ...(fraction !== undefined ? { fraction } : {}),
-        ...(using ? { blocked: 'in-use' as const } : fraction !== undefined ? { blocked: 'downloading' as const } : activity.busy ? { blocked: 'busy' as const } : {}),
-      } })
+      entries.push({
+        files: owned,
+        modelPath: extra?.modelPath,
+        verified: extra?.verified,
+        row: {
+          id: model.id, name: model.name, purpose: model.purpose, bytes: owned.reduce((n, f) => n + f.bytes, 0), inUse: using,
+          ...(model.isWhisper ? { isWhisper: true } : {}),
+          ...(model.openvino ? { openvino: true } : {}),
+          ...(fraction !== undefined ? { fraction } : {}),
+          ...(using ? { blocked: 'in-use' as const } : fraction !== undefined ? { blocked: 'downloading' as const } : activity.busy ? { blocked: 'busy' as const } : {}),
+        },
+      })
     }
     for (const model of modelFiles(o.catalog, activity.installed, activity.parakeetOff)) {
       const path = resolve(o.dir, model.file), marker = files.get(path + '.ok')
       const fraction = downloads.get(path)
-      const verified = files.get(path)?.regular && marker?.regular && marker.bytes <= 128
-        && readFileSync(marker.path, 'utf8') === (o.sha256Override ?? model.sha256)
+      const verified = !!(files.get(path)?.regular && marker?.regular && marker.bytes <= 128
+        && readFileSync(marker.path, 'utf8') === (o.sha256Override ?? model.sha256))
       if (!verified && fraction === undefined && !inUse.has(path)) continue
       const sidecars = model.isWhisper ? openvinoSidecarFiles(path) : []
       const owned = ['', '.ok', '.tested', ...(fraction !== undefined ? ['.part'] : [])]
@@ -95,7 +108,7 @@ export function createModelStorage(o: { dir: string; catalog: Catalog; activity(
         .filter((f): f is File => !!f)
       if (!owned.length && fraction === undefined) continue
       const hasOpenVino = model.isWhisper && openvinoEncoderCandidates(path).some(c => files.get(c.xml)?.regular && files.get(c.bin)?.regular)
-      add({ ...model, ...(hasOpenVino ? { openvino: true } : {}) }, owned, inUse.has(path), fraction)
+      add({ ...model, ...(hasOpenVino ? { openvino: true } : {}) }, owned, inUse.has(path), fraction, { modelPath: path, verified })
     }
     if (files.size) {
       const leftovers = [...files.values()]
@@ -109,6 +122,24 @@ export function createModelStorage(o: { dir: string; catalog: Catalog; activity(
     list(): ModelInventory {
       const models = inspect().map(e => e.row)
       return { models, bytes: models.reduce((n, m) => n + m.bytes, 0) }
+    },
+    whisperModels(): Array<{ id: string; name: string; path: string; hasOpenVino: boolean }> {
+      return inspect()
+        .filter((e): e is typeof e & { modelPath: string } => !!e.row.isWhisper && !!e.verified && !!e.modelPath)
+        .map((e) => ({ id: e.row.id, name: e.row.name, path: e.modelPath, hasOpenVino: !!e.row.openvino }))
+    },
+    removeOpenVino(id: unknown): 'removed' | 'missing' | 'busy' | 'failed' {
+      if (typeof id !== 'string') return 'missing'
+      try {
+        const entry = inspect().find(e => e.row.id === id)
+        if (!entry || !entry.row.isWhisper || !entry.modelPath) return 'missing'
+        if (entry.row.blocked === 'downloading' || entry.row.blocked === 'busy') return 'busy'
+        const sidecarPaths = new Set(openvinoSidecarFiles(entry.modelPath))
+        const existingSidecars = entry.files.filter(f => sidecarPaths.has(f.path))
+        if (!existingSidecars.length) return 'missing'
+        for (const f of existingSidecars) rmSync(f.path, { force: true })
+        return 'removed'
+      } catch (error) { console.warn('could not remove OpenVINO encoder files', error); return 'failed' }
     },
     remove(id: unknown): RemoveModelResult {
       if (typeof id !== 'string' || (id !== 'unfinished' && !definitions.some(m => m.id === id))) return 'missing'

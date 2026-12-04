@@ -5,6 +5,7 @@ import { isLocale } from '../shared/i18n'
 import { spokenOf, type Spoken } from '../shared/spoken'
 import type { TranscriptionTiming, SummaryTiming } from '../shared/types'
 import type { MeetingReminders } from '../shared/preCall'
+import { isOpenVinoDevice, type OpenVinoDevice, type SpeechEngine } from '../shared/openvino'
 
 /** theme: light or dark regardless of the system; follows the system when left out. language: the interface's, the computer's when left out */
 export type Settings = { theme?: 'light' | 'dark'; language?: string; /** what the person is called in their meetings; their Mac's full name when left out */ myName?: string
@@ -24,8 +25,12 @@ export type Settings = { theme?: 'light' | 'dark'; language?: string; /** what t
   introSeen?: boolean
   /** The optional bigger notes model stays off until explicitly downloaded again. */
   notesUpgradeSkipped?: boolean
-  /** no screen sets this: "whisper" turns Parakeet off and transcribes as before it existed (also YOGURT_ASR=whisper) */
+  /** no screen or Settings sets this: "whisper" turns Parakeet off and transcribes with Whisper (also YOGURT_ASR=whisper) */
   asr?: string
+  /** Windows and Linux: Intel NPU / OpenVINO encoder offload for Whisper (on unless turned off) */
+  whisperOpenVino?: boolean
+  /** Windows and Linux: preferred OpenVINO encoder device chain ('NPU', 'NPU,GPU', 'GPU', or 'CPU') */
+  whisperOpenVinoDevice?: OpenVinoDevice
   /** a meeting was in a language Parakeet doesn't cover: the bigger whisper for this computer is kept (and fetched where it is missing) */
   asrWhisperWanted?: boolean
   /** meetings the small whisper read while the bigger one was still downloading: read again from their recordings once it is in (asr/reread.ts) */
@@ -118,6 +123,11 @@ export const meetingRemindersSetting = (s: Settings): MeetingReminders =>
     ? s.meetingReminders : s.detectMeetingsAutomatically === false ? 'off' : 'on-call'
 export const detectsMeetings = (s: Settings): boolean => meetingRemindersSetting(s) !== 'off'
 export const includesRecordingCredit = (s: Settings): boolean => s.includeRecordingCredit !== false
+export const speechEngineSetting = (s: Settings): SpeechEngine =>
+  typeof s.asr === 'string' && s.asr.trim().toLowerCase() === 'whisper' ? 'whisper' : 'auto'
+export const whisperOpenVinoSetting = (s: Settings): boolean => s.whisperOpenVino !== false
+export const whisperOpenVinoDeviceSetting = (s: Settings): OpenVinoDevice =>
+  isOpenVinoDevice(s.whisperOpenVinoDevice) ? s.whisperOpenVinoDevice : 'NPU'
 /** "Tell speakers apart", in Settings → Beta: off unless the person turned it on */
 export const tellsSpeakersApart = (s: Settings): boolean => betaOn(s, 'tellSpeakersApart')
 export const recordingReminderOn = (s: Settings): boolean => s.recordingReminder !== false

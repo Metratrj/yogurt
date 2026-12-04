@@ -236,3 +236,35 @@ it('accounts for and removes OpenVINO encoder IR sidecars alongside their parent
   expect(existsSync(join(r.dir, 'asr/ggml-large-v3-turbo-encoder-openvino.bin'))).toBe(false)
 })
 
+it('identifies Whisper models and removes only OpenVINO IR sidecars via removeOpenVino', () => {
+  const r = rig()
+  const parakeet = modelFiles(catalog)[0]
+  const whisper = modelFiles(catalog).find(m => m.id === 'whisper-large-v3-turbo-q5_0')!
+  r.install(parakeet)
+  const wInstalled = r.install(whisper)
+  r.put('asr/ggml-large-v3-turbo-encoder-openvino.xml', '<net/>')
+  r.put('asr/ggml-large-v3-turbo-encoder-openvino.bin', 'ov-weights')
+
+  const rows = r.storage.list().models
+  expect(rows.find(m => m.id === parakeet.id)?.isWhisper).toBeUndefined()
+  expect(rows.find(m => m.id === whisper.id)?.isWhisper).toBe(true)
+  expect(r.storage.whisperModels()).toEqual([
+    { id: whisper.id, name: whisper.name, path: wInstalled.path, hasOpenVino: true },
+  ])
+
+  r.activity.busy = true
+  expect(r.storage.removeOpenVino(whisper.id)).toBe('busy')
+  r.activity.busy = false
+
+  // Even when the GGML Whisper model is selected (inUse), its optional OpenVINO sidecars can be removed once idle servers are stopped.
+  r.activity.inUse = [wInstalled.path]
+  expect(r.storage.removeOpenVino(whisper.id)).toBe('removed')
+  expect(existsSync(wInstalled.path)).toBe(true)
+  expect(existsSync(join(r.dir, 'asr/ggml-large-v3-turbo-encoder-openvino.xml'))).toBe(false)
+  expect(existsSync(join(r.dir, 'asr/ggml-large-v3-turbo-encoder-openvino.bin'))).toBe(false)
+  expect(r.storage.removeOpenVino(whisper.id)).toBe('missing')
+  expect(r.storage.removeOpenVino(parakeet.id)).toBe('missing')
+  expect(r.storage.whisperModels()[0].hasOpenVino).toBe(false)
+})
+
+

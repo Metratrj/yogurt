@@ -3,13 +3,19 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  convertOpenVinoEncoder,
+  dirSizeBytes,
   openvinoCacheDir,
   openvinoDevicePref,
   openvinoEncoderCandidates,
+  openvinoEnvOverride,
   openvinoSidecarFiles,
+  openvinoTargetXmlPath,
+  probeOpenVinoDevices,
   resolveOpenVinoEncoder,
   stripQuantSuffix,
 } from '../src/main/asr/openvino'
+import { createOpenVinoController } from '../src/main/asr/openvinoController'
 import { createWhisperServer } from '../src/main/asr/server'
 import { createTranscriber } from '../src/main/asr/transcribe'
 
@@ -204,3 +210,155 @@ describe.skipIf(process.platform === 'win32' || process.platform === 'darwin')('
     expect(args).not.toContain('--ov-e-model')
   })
 })
+
+describe('OpenVINO settings precedence, device probing, conversion & controller', () => {
+  it('applies user settings and environment overrides in openvinoDevicePref', () => {
+    expect(openvinoDevicePref({}, { whisperOpenVino: false })).toBe('OFF')
+    expect(openvinoDevicePref({}, { whisperOpenVino: true, whisperOpenVinoDevice: 'NPU,GPU' })).toBe('NPU,GPU')
+    expect(openvinoDevicePref({}, { whisperOpenVino: false, whisperOpenVinoDevice: 'CPU' })).toBe('OFF')
+    expect(openvinoDevicePref({ YOGURT_WHISPER_OPENVINO_DEVICE: 'CPU' }, { whisperOpenVino: false })).toBe('CPU')
+    expect(openvinoEnvOverride({})).toBeNull()
+    expect(openvinoEnvOverride({ YOGURT_WHISPER_OPENVINO: '0' })).toBe('YOGURT_WHISPER_OPENVINO')
+    expect(openvinoTargetXmlPath('/models/asr/ggml-large-v3-turbo-q5_0.bin')).toBe(
+      join('/models/asr', 'ggml-large-v3-turbo-encoder-openvino.xml'),
+    )
+  })
+
+  it('measures recursive cache size cleanly and handles missing dirs', () => {
+    const dir = temp()
+    expect(dirSizeBytes(join(dir, 'missing'))).toBe(0)
+    const nested = join(dir, 'sub')
+    mkdirSync(nested, { recursive: true })
+    writeFileSync(join(dir, 'a.blob'), '12345')
+    writeFileSync(join(nested, 'b.blob'), '1234567')
+    expect(dirSizeBytes(dir)).toBe(12)
+  })
+
+  it.skipIf(process.platform === 'win32')('probes OpenVINO devices and converts encoders with progress and abort handling', async () => {
+    const dir = temp()
+    const model = join(dir, 'ggml-small-q5_1.bin')
+    writeFileSync(model, 'ggml-weights')
+    const bin = join(dir, 'whisper-server')
+    writeFileSync(bin, `#!/bin/sh
+if [ "$1" = "--ov-list-devices" ]; then
+  echo '{"compiled":true,"devices":["CPU","NPU"]}'
+  exit 0
+fi
+OUT=""
+MODE=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --ov-convert) OUT="$2"; shift 2 ;;
+    -m) [ "$2" = "FAIL" ] && MODE="fail"; [ "$2" = "SLOW" ] && MODE="slow"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [ "$MODE" = "fail" ]; then
+  echo "bad model" >&2
+  exit 1
+fi
+if [ "$MODE" = "slow" ]; then
+  sleep 5
+  exit 0
+fi
+echo "whisper_openvino_convert: progress 1/2" >&2
+sleep 0.05
+echo "whisper_openvino_convert: progress 2/2" >&2
+printf '<net/>' > "$OUT"
+printf 'ovbin' > "\${OUT%.xml}.bin"
+`)
+    chmodSync(bin, 0o755)
+
+    expect(await probeOpenVinoDevices(bin)).toEqual({ compiled: true, devices: ['CPU', 'NPU'] })
+    expect(await probeOpenVinoDevices(join(dir, 'nonexistent'))).toEqual({ compiled: false, devices: [] })
+
+    const steps: Array<[number, number]> = []
+    const out = await convertOpenVinoEncoder({
+      binary: bin,
+      modelPath: model,
+      onProgress: (done, total) => steps.push([done, total]),
+    })
+    expect(out.xml).toBe(join(dir, 'ggml-small-encoder-openvino.xml'))
+    expect(out.bin).toBe(join(dir, 'ggml-small-encoder-openvino.bin'))
+    expect(steps).toEqual([[1, 2], [2, 2]])
+
+    await expect(convertOpenVinoEncoder({ binary: bin, modelPath: 'FAIL', outputXml: join(dir, 'fail.xml') }))
+      .rejects.toThrow(/bad model/)
+
+    const ac = new AbortController()
+    const slowP = convertOpenVinoEncoder({ binary: bin, modelPath: 'SLOW', outputXml: join(dir, 'slow.xml'), signal: ac.signal })
+    setTimeout(() => ac.abort(), 50)
+    await expect(slowP).rejects.toThrow(/Aborted/)
+  })
+
+  it('coordinates conversion, busy guards, removal, and cache cleanup in openvinoController', async () => {
+    const dir = temp()
+    const modelPath = join(dir, 'asr', 'ggml-tiny-q5_1.bin')
+    const cacheDir = join(dir, 'ov-cache')
+    mkdirSync(join(dir, 'asr'), { recursive: true })
+    mkdirSync(cacheDir, { recursive: true })
+    writeFileSync(modelPath, 'ggml')
+    writeFileSync(join(cacheDir, 'blob.bin'), '12345678')
+
+    let hasIr = false
+    let busy = false
+    let released = 0
+    let changed = 0
+    const states: string[] = []
+    const removeFn = vi.fn(() => {
+      hasIr = false
+      rmSync(join(dir, 'asr', 'ggml-tiny-encoder-openvino.xml'), { force: true })
+      rmSync(join(dir, 'asr', 'ggml-tiny-encoder-openvino.bin'), { force: true })
+      return 'removed' as const
+    })
+
+    const ctrl = createOpenVinoController({
+      platform: 'linux',
+      fake: true,
+      whisperServer: () => '/fake/whisper-server',
+      cacheDir,
+      env: {},
+      busy: () => busy,
+      releaseSpeech: async () => { released++ },
+      whisperModels: () => [{ id: 'whisper-tiny-q5_1', name: 'Whisper tiny', path: modelPath, hasOpenVino: hasIr }],
+      removeOpenVinoFiles: removeFn,
+      onChanged: () => { changed++ },
+      onState: (s) => states.push(`${s.conversion.state}:${s.cacheBytes}`),
+      convert: async (o) => {
+        const xml = join(dir, 'asr', 'ggml-tiny-encoder-openvino.xml')
+        const bin = join(dir, 'asr', 'ggml-tiny-encoder-openvino.bin')
+        o.onProgress?.(1, 2)
+        writeFileSync(xml, '<net/>')
+        writeFileSync(bin, 'weights')
+        hasIr = true
+        o.onProgress?.(2, 2)
+        return { xml, bin }
+      },
+    })
+
+    const initStatus = await ctrl.status()
+    expect(initStatus).toMatchObject({ supported: true, compiled: true, npuAvailable: true, cacheBytes: 8 })
+
+    busy = true
+    expect(await ctrl.convertModel('whisper-tiny-q5_1')).toEqual({ ok: false, error: 'busy' })
+    expect(await ctrl.removeEncoder('whisper-tiny-q5_1')).toBe('busy')
+    expect(await ctrl.clearCache()).toEqual({ ok: false, freedBytes: 0 })
+    busy = false
+
+    expect(await ctrl.convertAll()).toEqual({ ok: true, converted: 1 })
+    expect(hasIr).toBe(true)
+    expect(released).toBe(1)
+    expect(changed).toBe(1)
+    expect(await ctrl.convertAll()).toEqual({ ok: true, converted: 0 })
+
+    expect(await ctrl.removeEncoder('whisper-tiny-q5_1')).toBe('removed')
+    expect(removeFn).toHaveBeenCalledWith('whisper-tiny-q5_1')
+    expect(released).toBe(2)
+
+    expect(await ctrl.clearCache()).toEqual({ ok: true, freedBytes: 8 })
+    expect(existsSync(cacheDir)).toBe(false)
+    expect((await ctrl.status()).cacheBytes).toBe(0)
+    expect(states.some((s) => s.startsWith('converting:'))).toBe(true)
+  })
+})
+

@@ -52,7 +52,8 @@ import { trayWindowEnd } from './trayMenu'
 import { asrFor, SetupController } from './setup'
 import { fakeMeasure, fakeParakeetMeasure, fakeParakeetTry, measureParakeet, measureSpeed, speedClipPath, speedStore, stopTiming } from './asr/speedCheck'
 import { killStale, parakeetServerPath, vadModelPath, whisperServerPath } from './asr/server'
-import { openvinoCacheDir } from './asr/openvino'
+import { openvinoCacheDir, openvinoDevicePref, convertOpenVinoEncoder, probeOpenVinoDevices, resolveOpenVinoEncoder } from './asr/openvino'
+import { createOpenVinoController } from './asr/openvinoController'
 import { asrKillSwitch, needsWhisper } from './asr/parakeet'
 import { createRereads } from './asr/reread'
 import { openStore, type Store } from './store'
@@ -262,7 +263,23 @@ function createSetup(): SetupController {
     download: isFake() ? fakeDownloadDeps({ stepMs: Number(process.env.YOGURT_FAKE_STEP_MS ?? 5), notesMs: Number(process.env.YOGURT_FAKE_NOTES_MODEL_MS ?? 0), notesFailOnce: process.env.YOGURT_FAKE_NOTES_MODEL_FAIL_ONCE === '1' }) : modelDownloads(),
     ...(isFake() ? { sha256Override: 'FAKE' } : {}),
     // Windows and Linux: speech models timed on this computer (asr/speedCheck.ts); a Mac never is
-    ...(platform === 'darwin' ? {} : { speed: { ...speedStore(speedFile()), measure: isFake() ? fakeMeasure() : (model: string, o?: { cpu?: boolean }) => measureSpeed(model, { binary: whisperServerPath(), vadModel: vadModelPath(), clip: speedClipPath() ?? '', cpu: o?.cpu, pidFile: timingPid(), openvinoCacheDir: openvinoCacheDir(userDataDir()) }) } }),
+    ...(platform === 'darwin' ? {} : { speed: { ...speedStore(speedFile()), measure: isFake() ? fakeMeasure() : async (model: string, o?: { cpu?: boolean }) => {
+      const ovDevice = openvinoDevicePref(process.env, loadSettings(join(userDataDir(), 'settings.json')))
+      const ovUpper = ovDevice.toUpperCase()
+      if (ovUpper !== 'OFF' && ovUpper !== 'NONE' && !resolveOpenVinoEncoder(model)) {
+        const wanted = ovUpper.split(',').map((s) => s.trim())
+        if (wanted.some((d) => d === 'NPU' || d === 'GPU')) {
+          const probed = await probeOpenVinoDevices(whisperServerPath()).catch(() => ({ compiled: false, devices: [] as string[] }))
+          const hasAccel = probed.compiled && probed.devices.some((d) => wanted.some((w) => d === w || d.startsWith(`${w}.`)))
+          if (hasAccel) {
+            await convertOpenVinoEncoder({ binary: whisperServerPath(), modelPath: model }).catch((err) => {
+              console.warn('ASR', 'could not pre-convert Whisper model for OpenVINO before speed check', err)
+            })
+          }
+        }
+      }
+      return measureSpeed(model, { binary: whisperServerPath(), vadModel: vadModelPath(), clip: speedClipPath() ?? '', cpu: o?.cpu, pidFile: timingPid(), openvinoCacheDir: openvinoCacheDir(userDataDir()), openvinoDevice: ovDevice })
+    } } }),
     // Parakeet for the languages it covers, tried on the bundled clip before it is used, the way meetings run it:
     // Windows and Linux time it on the processor, like the whisper models; a Mac runs it once on its graphics (Metal)
     parakeet: {
@@ -769,6 +786,8 @@ app.whenReady().then(() => {
     },
     slowStartMs: isFake() ? Number(process.env.YOGURT_FAKE_BOOT_MS ?? 0) : 0,
     onSpoken: () => { spokenChanged(); if (wantsWhisper()) setup.wantWhisper() },
+    onSpeechEngineChanged: (engine) => { void releaseIdleSpeech(); if (engine === 'whisper') setup.wantWhisper() },
+    onOpenVinoChanged: () => { void releaseIdleSpeech(); speedStore(speedFile()).forget() },
   })
   // Music and Spotify pause while a meeting records, and play again after
   const media = createMedia({ helper: runHelper })
@@ -840,6 +859,7 @@ app.whenReady().then(() => {
     refresh: (id) => { win?.webContents.send('transcript:speakers', id); sendWidgetTranscript('transcript:speakers', id) },
     sendPartial: (part) => { win?.webContents.send('transcript:partial', part); sendWidgetTranscript('transcript:partial', part) },
     warn: (code) => tell({ t: 'warn', code }), pidFile: join(userDataDir(), 'whisper-server.pid'), openvinoCacheDir: openvinoCacheDir(userDataDir()),
+    openvinoDevice: () => openvinoDevicePref(process.env, loadSettings(settingsFile)),
     // whisper-server went down mid-meeting (#127): the rest is read from the saved recording once the transcript is settled
     queued: () => { void savedTranscriptions.pump() },
     // the mic without the other side's echo is kept beside the recording, for listening back (#166)
@@ -922,6 +942,24 @@ app.whenReady().then(() => {
   })
   ipcMain.handle('models:list', () => modelStorage.list())
   ipcMain.handle('models:remove', (event, id: unknown) => event.sender === win?.webContents ? modelStorage.remove(id) : 'failed')
+  const openvinoController = createOpenVinoController({
+    platform,
+    fake: isFake(),
+    whisperServer: whisperServerPath,
+    cacheDir: openvinoCacheDir(userDataDir()),
+    busy: () => !!activeMeeting() || transcribing() || setup.state.phase === 'checking' || setup.state.phase === 'downloading',
+    releaseSpeech: releaseIdleSpeech,
+    whisperModels: () => modelStorage.whisperModels(),
+    removeOpenVinoFiles: (id) => modelStorage.removeOpenVino(id),
+    onChanged: () => speedStore(speedFile()).forget(),
+    onState: (status) => { if (!win?.isDestroyed()) win?.webContents.send('openvino:state', status) },
+  })
+  ipcMain.handle('openvino:status', () => openvinoController.status())
+  ipcMain.handle('openvino:convert', (event, id: unknown) => event.sender === win?.webContents ? openvinoController.convertModel(id) : { ok: false, error: 'denied' })
+  ipcMain.handle('openvino:convert-all', (event) => event.sender === win?.webContents ? openvinoController.convertAll() : { ok: false, error: 'denied' })
+  ipcMain.on('openvino:cancel', (event) => { if (event.sender === win?.webContents) openvinoController.cancel() })
+  ipcMain.handle('openvino:remove-encoder', (event, id: unknown) => event.sender === win?.webContents ? openvinoController.removeEncoder(id) : 'failed')
+  ipcMain.handle('openvino:clear-cache', (event) => event.sender === win?.webContents ? openvinoController.clearCache() : { ok: false, freedBytes: 0 })
   ipcMain.handle('setup:remove-upgrade', () => setup.removeUpgrade(remove => queue.enqueue(async () => {
     await model.unload()
     remove()

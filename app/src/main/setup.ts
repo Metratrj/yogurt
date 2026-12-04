@@ -6,6 +6,7 @@ import { ChecksumError, DiskSpaceError, ensureFile, fileNameFor, isVerified, par
 import type { SetupState } from '../shared/types'
 import { t } from '../shared/i18n'
 import { tooSlow, tooWeak } from './localCheck'
+import { openvinoSidecarFiles } from './asr/openvino'
 import type { Spoken } from '../shared/spoken'
 
 /** What the speed check found on one computer (speedKey): the model kept (null: none keeps up) and each one's time over the clip's length */
@@ -497,7 +498,15 @@ export class SetupController {
     // the smallest fallback may be one that downloaded corrupted: then the smallest that did not
     const model = r.model && !corrupt.has(r.model.id) ? r.model : [...candidates].reverse().find((c) => paths.has(c.id) && !corrupt.has(c.id)) ?? null
     const multi = model === r.model && r.multi && paths.has(r.multi.model.id) ? r.multi : undefined
-    for (const [id, p] of paths) if (id !== model?.id && id !== multi?.model.id && p !== o.keep) rmSync(p, { force: true })
+    const keepSidecars = new Set<string>(
+      [model && paths.get(model.id), multi && paths.get(multi.model.id), o.keep]
+        .filter((x): x is string => !!x)
+        .flatMap((kp) => openvinoSidecarFiles(kp)),
+    )
+    for (const [id, p] of paths) if (id !== model?.id && id !== multi?.model.id && p !== o.keep) {
+      rmSync(p, { force: true })
+      for (const side of openvinoSidecarFiles(p)) if (!keepSidecars.has(side)) rmSync(side, { force: true })
+    }
     return { path: model && paths.get(model.id), multiPath: multi && paths.get(multi.model.id), result: { model: model?.id ?? null, rtf: r.rtf, ...(r.cpuRtf ? { cpuRtf: r.cpuRtf } : {}), ...(gpuOff ? { gpuOff } : {}), ...(r.cpu && model === r.model ? { cpu: true } : {}), ...(r.afterMeeting || model !== r.model ? { afterMeeting: true } : {}), ...(multi ? { multi: { model: multi.model.id, ...(multi.cpu ? { cpu: true } : {}) } } : {}) } }
   }
 

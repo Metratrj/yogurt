@@ -1,5 +1,6 @@
 import type { MeetingReminders, PreCallState } from './preCall'
 import type { ModelInventory, RemoveModelResult } from './models'
+import type { OpenVinoDevice, OpenVinoStatus, SpeechEngine } from './openvino'
 export type TranscriptionTiming = 'live' | 'after-call' | 'manual'
 export type SummaryTiming = 'after-call' | 'manual'
 import type { CompanionStatus } from './companion'
@@ -47,6 +48,15 @@ export type YogurtApi = {
   models: {
     list(): Promise<ModelInventory>
     remove(id: string): Promise<RemoveModelResult>
+  }
+  openvino: {
+    status(): Promise<OpenVinoStatus>
+    convert(modelId: string): Promise<{ ok: true } | { ok: false; error: string }>
+    convertAll(): Promise<{ ok: true; converted: number } | { ok: false; error: string }>
+    cancel(): void
+    removeEncoder(modelId: string): Promise<'removed' | 'missing' | 'busy' | 'failed'>
+    clearCache(): Promise<{ ok: boolean; freedBytes: number }>
+    onState(cb: (status: OpenVinoStatus) => void): () => void
   }
   setup: {
     state(): Promise<SetupState>
@@ -348,7 +358,7 @@ export type YogurtApi = {
     /** myName: what the person is called in meetings (their Mac's full name, macName, when they never changed it) */
     setMeetingReminders(value: MeetingReminders): Promise<void>
     setDetectMeetingsAutomatically(on: boolean): Promise<void>
-    get(): Promise<{ meetingReminders: MeetingReminders; detectMeetingsAutomatically: boolean; theme: Theme; openAtLogin: boolean; showInMenuBar: boolean; showNextMeeting: boolean; showRecordingPill: boolean; appVisibility: AppVisibility; /** the language picked; '' follows the Mac */ language: string; /** the language in use */ locale: string; /** the Mac's language, among Yogurt's */ systemLocale: string; myName: string; macName: string; /** a recording stops by itself when its call ends (off: ask first) */ stopWhenCallEnds: boolean; recordingReminder: boolean; liveTranscript: boolean; transcriptionTiming: TranscriptionTiming; summaryTiming: SummaryTiming; includeRecordingCredit: boolean; /** Settings → Beta: which of the things still being worked on are switched on */ beta: Record<import('./beta').BetaKey, boolean>; keepRecordings: boolean; /** personal jargon, spelled as typed */ jargon: string[]; /** the language people speak in meetings */ spoken: import('./spoken').Spoken; /** default summary language; '' follows the meeting */ summaryLanguage: string }>
+    get(): Promise<{ meetingReminders: MeetingReminders; detectMeetingsAutomatically: boolean; theme: Theme; openAtLogin: boolean; showInMenuBar: boolean; showNextMeeting: boolean; showRecordingPill: boolean; appVisibility: AppVisibility; /** the language picked; '' follows the Mac */ language: string; /** the language in use */ locale: string; /** the Mac's language, among Yogurt's */ systemLocale: string; myName: string; macName: string; /** a recording stops by itself when its call ends (off: ask first) */ stopWhenCallEnds: boolean; recordingReminder: boolean; liveTranscript: boolean; transcriptionTiming: TranscriptionTiming; summaryTiming: SummaryTiming; includeRecordingCredit: boolean; /** Settings → Beta: which of the things still being worked on are switched on */ beta: Record<import('./beta').BetaKey, boolean>; keepRecordings: boolean; /** personal jargon, spelled as typed */ jargon: string[]; /** the language people speak in meetings */ spoken: import('./spoken').Spoken; /** default summary language; '' follows the meeting */ summaryLanguage: string; /** speech engine preference ('auto' = Parakeet + Whisper, 'whisper' = Whisper everywhere) */ speechEngine: SpeechEngine; /** Intel NPU / OpenVINO encoder offload for Whisper */ whisperOpenVino: boolean; /** OpenVINO target device preference */ whisperOpenVinoDevice: OpenVinoDevice }>
     /** blank goes back to the Mac's full name */
     setName(name: string): Promise<void>
     setTheme(v: Theme): Promise<void>
@@ -375,6 +385,9 @@ export type YogurtApi = {
     onLanguage(cb: (locale: string) => void): () => void
     /** English only or Multi-language: the meeting being recorded and the next ones */
     setSpoken(v: import('./spoken').Spoken): Promise<void>
+    setSpeechEngine(v: SpeechEngine): Promise<void>
+    setWhisperOpenVino(on: boolean): Promise<void>
+    setWhisperOpenVinoDevice(v: OpenVinoDevice): Promise<void>
   }
   /** finds meetings by date, title, attendees, folders, transcript and notes; nothing typed: the latest. folder: only the meetings in it */
   search: { query(q: string, folder?: string, people?: Person[]): Promise<SearchResult[]>; people(): Promise<Person[]> }

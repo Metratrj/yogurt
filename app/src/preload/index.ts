@@ -6,6 +6,7 @@ import type { WidgetLayout } from '../shared/widgetMorph'
 import { contextBridge, ipcRenderer } from 'electron'
 import { capabilities, platformOf } from '../shared/platform'
 import { phoneCompanionOn, type CompanionStatus } from '../shared/companion'
+import type { OpenVinoStatus } from '../shared/openvino'
 import type { AutoExportState, ChatView, ConversationSummary, ConversationView, NoteView, PromptAction, PromptView, SetupState, UpdateStatus, WidgetView, YogurtApi } from '../shared/types'
 
 const api: YogurtApi = {
@@ -18,6 +19,19 @@ const api: YogurtApi = {
   models: {
     list: () => ipcRenderer.invoke('models:list'),
     remove: id => ipcRenderer.invoke('models:remove', id),
+  },
+  openvino: {
+    status: () => ipcRenderer.invoke('openvino:status'),
+    convert: (modelId) => ipcRenderer.invoke('openvino:convert', modelId),
+    convertAll: () => ipcRenderer.invoke('openvino:convert-all'),
+    cancel: () => { ipcRenderer.send('openvino:cancel') },
+    removeEncoder: (modelId) => ipcRenderer.invoke('openvino:remove-encoder', modelId),
+    clearCache: () => ipcRenderer.invoke('openvino:clear-cache'),
+    onState: (cb) => {
+      const on = (_e: unknown, s: OpenVinoStatus) => cb(s)
+      ipcRenderer.on('openvino:state', on)
+      return () => { ipcRenderer.removeListener('openvino:state', on) }
+    },
   },
   setup: {
     state: () => ipcRenderer.invoke('setup:state'),
@@ -336,6 +350,9 @@ const api: YogurtApi = {
     setSummaryLanguage: (id) => ipcRenderer.invoke('settings:summary-language', id),
     onLanguage: (cb) => { const f = (_e: unknown, locale: string) => cb(locale); ipcRenderer.on('settings:language', f); return () => { ipcRenderer.off('settings:language', f) } },
     setSpoken: (v) => ipcRenderer.invoke('settings:spoken', v),
+    setSpeechEngine: (v) => ipcRenderer.invoke('settings:speech-engine', v),
+    setWhisperOpenVino: (on) => ipcRenderer.invoke('settings:whisper-openvino', on),
+    setWhisperOpenVinoDevice: (v) => ipcRenderer.invoke('settings:whisper-openvino-device', v),
   },
   search: { query: (q, folder, people) => ipcRenderer.invoke('search:query', q, folder, people), people: () => ipcRenderer.invoke('search:people') },
   folders: {
