@@ -7,6 +7,14 @@ public struct Attendee: Sendable, Codable, Hashable {
     public var name: String?
     public var email: String?
     public init(name: String?, email: String?) { self.name = name; self.email = email }
+
+    /// A booked room from a calendar invite, never a guest: its Google Workspace resource address says so (never a guess
+    /// from its name). The desktop leaves rooms out; this covers lists it sent before it did.
+    var isRoom: Bool {
+        let address = (email ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return (address.isEmpty ? (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : address)
+            .wholeMatch(of: /[^\s@<>]+@resource\.calendar\.google\.com/.ignoresCase()) != nil
+    }
 }
 
 public struct Meeting: Sendable, Codable, Identifiable, Hashable {

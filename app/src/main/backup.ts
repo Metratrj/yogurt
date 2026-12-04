@@ -2,7 +2,7 @@ import { readDraftLines } from './store'
 import { segmentSpeaker } from './speakerName'
 import { migrateMeetingChats } from './library/store'
 import backupFormat from '../shared/backupFormat.json'
-import { backfillPeople, mergePeople } from './people'
+import { backfillPeople, forgetRooms, mergePeople } from './people'
 import { normalizedEmail } from '../shared/people'
 import { constants, existsSync } from 'node:fs'
 import { cp, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
@@ -136,6 +136,8 @@ export function mergeBackup(into: DatabaseSync, from: DatabaseSync): { added: st
     }
     mergePeople(into, from)
     backfillPeople(into)
+    // a backup from before rooms were left out brings none back
+    forgetRooms(into, add)
     into.exec('COMMIT')
   } catch (e) { into.exec('ROLLBACK'); throw e }
   return { added: add, skipped }

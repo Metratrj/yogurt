@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { scoreCommand, searchPalette, searchSelectionKey } from '../src/renderer/src/searchRanking'
+import { byMeetings, scoreCommand, searchPalette, searchSelectionKey } from '../src/renderer/src/searchRanking'
+import { openStore, type Person } from '../src/main/store'
+import { matchSearchPeople } from '../src/shared/searchPeople'
 
 const commands = [
   { label: 'Settings', group: 'Go to', synonyms: ['preferences', 'prefs'] },
@@ -189,4 +191,17 @@ describe('default selection settling', () => {
     expect(choose('unfindable', 'command:Dark theme', [])).toBeUndefined()
     expect(choose('budget', 'meeting:planning', [{ ...meeting, confident: false }])).toBe('meeting:planning')
   })
+})
+
+it('offers typed people and folders with the most meetings first, the latest met first among equals', () => {
+  const store = openStore(':memory:')
+  try {
+    const at = (startedAt: number, attendees: Person[]) => store.createMeeting({ title: 'Planning', startedAt, endedAt: startedAt + 1, eventId: null, app: null, attendees, state: 'done' })
+    const often = { name: 'Lane Often', email: 'often@example.test' }, lately = { name: 'Lane Lately', email: 'lately@example.test' }, once = { name: 'Lane Once', email: 'once@example.test' }
+    const a = at(1, [often]), b = at(2, [often, once]), c = at(3, [lately])
+    expect(matchSearchPeople('lane', store.searchPeople()).suggestions.map(m => m.person)).toEqual([often, lately, once])
+    const busy = store.createFolder('Lane busy'), latest = store.createFolder('Lane latest'), quiet = store.createFolder('Lane quiet')
+    store.addToFolder(busy.id, a.id); store.addToFolder(busy.id, b.id); store.addToFolder(latest.id, c.id); store.addToFolder(quiet.id, a.id)
+    expect(store.folders().sort(byMeetings).map(f => f.name)).toEqual(['Lane busy', 'Lane latest', 'Lane quiet'])
+  } finally { store.close() }
 })

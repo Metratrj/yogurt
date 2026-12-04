@@ -5,7 +5,7 @@ import { eventIds, type CalEvent } from './calendar'
 import { matchSearchPeople, searchPersonKey, uniqueSearchPeople } from '../shared/searchPeople'
 import { oneEdit, parseSearchQuery, type SearchOptions } from '../shared/searchQuery'
 import { echoConfidence } from './asr/echo'
-import { backfillPeople, rememberPeople, resolvePeople } from './people'
+import { backfillPeople, forgetRooms, rememberPeople, resolvePeople } from './people'
 import { attendeeMembership, matchingOwnEmail, normalizedEmail, personEmail, sameAttendeeMembership } from '../shared/people'
 import type { FolderSuggestionRecord } from '../shared/folderSuggestion'
 import { unusedPreparedNote } from '../shared/agendaNote'
@@ -97,12 +97,14 @@ const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hang
 const CJK_RUNS = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu
 
 /** A named group of meetings; a meeting can be in several. count: how many meetings are in it */
-export type Folder = FolderAppearance & { id: string; name: string; createdAt: number; count: number }
-const toFolder = (r: Row): Folder => ({ id: String(r.id), name: String(r.name), createdAt: Number(r.created_at), count: Number(r.count ?? 0), ...folderAppearance(r.icon, r.color) })
+export type Folder = FolderAppearance & { id: string; name: string; createdAt: number; count: number; /** its newest meeting's start; none when empty */ latestAt?: number }
+const toFolder = (r: Row): Folder => ({ id: String(r.id), name: String(r.name), createdAt: Number(r.created_at), count: Number(r.count ?? 0), ...folderAppearance(r.icon, r.color),
+  ...(r.latest_at == null ? {} : { latestAt: Number(r.latest_at) }) })
 const folderAppearance = (icon: unknown, color: unknown): FolderAppearance => ({ icon: isFolderIcon(icon) ? icon : 'folder', color: isFolderColor(color) ? color : 'default' })
 /** a meeting column's value is not a meeting in the Trash */
 const notTrashed = (col: string) => ` AND ${col} NOT IN (SELECT id FROM meetings WHERE trashed_at IS NOT NULL)`
-const FOLDER_COLS = `sp.*, (SELECT count(*) FROM folder_meetings x WHERE x.folder_id = sp.id${notTrashed('x.meeting_id')}) AS count`
+const FOLDER_COLS = `sp.*, (SELECT count(*) FROM folder_meetings x WHERE x.folder_id = sp.id${notTrashed('x.meeting_id')}) AS count,
+  (SELECT max(m.started_at) FROM folder_meetings x JOIN meetings m ON m.id = x.meeting_id WHERE x.folder_id = sp.id AND m.trashed_at IS NULL) AS latest_at`
 /** a folder name: one line, trimmed, at most 200 characters; blank is no name */
 const folderName = (name: string) => name.replace(/\s+/g, ' ').trim().slice(0, 200)
 
@@ -340,6 +342,12 @@ export class Store {
       this.db.exec(`UPDATE meetings SET transcription_pending = 1 WHERE state IN ('stopped', 'done') AND trashed_at IS NULL
         AND NOT EXISTS (SELECT 1 FROM segments s WHERE s.meeting_id = meetings.id)`)
       this.db.exec('PRAGMA user_version = 2')
+    }
+    // Version 3: booked rooms came in from invites as attendees; imports leave them out now, and saved lists lose them once.
+    // After companionTables, so its triggers send the iPhone each changed meeting again.
+    if (Number((this.db.prepare('PRAGMA user_version').get() as Row).user_version) < 3) {
+      this.writeAtomically(() => forgetRooms(this.db))
+      this.db.exec('PRAGMA user_version = 3')
     }
   }
   private readMeeting(r: Row): Meeting {
@@ -718,9 +726,13 @@ export class Store {
     return previewOf(n.enhanced, n.mine)
   }
 
+  /** Everyone met, for typed suggestions: the most meetings first, then the latest met (rows come newest first; sort is stable). */
   searchPeople(): Person[] {
     const rows = this.db.prepare('SELECT attendees FROM meetings WHERE trashed_at IS NULL ORDER BY started_at DESC, id DESC').all()
-    const attendees = uniqueSearchPeople(rows.flatMap(r => JSON.parse(String(r.attendees)) as Person[]))
+    const met = rows.flatMap(r => uniqueSearchPeople(JSON.parse(String(r.attendees)) as Person[]))
+    const meetings = new Map<string, number>()
+    for (const p of met) meetings.set(searchPersonKey(p), (meetings.get(searchPersonKey(p)) ?? 0) + 1)
+    const attendees = uniqueSearchPeople(met).sort((a, b) => meetings.get(searchPersonKey(b))! - meetings.get(searchPersonKey(a))!)
     return resolvePeople(this.db, attendees)
       .filter(p => p.name.trim() || p.email?.trim())
   }

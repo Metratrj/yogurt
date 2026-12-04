@@ -66,6 +66,35 @@ import Testing
         #expect(try store.searchCatalog().choices(.company, matching: "Blue Elm").count == 1)
     }
 
+    @Test func choicesLeadWithTheLatestMetUntilTypedThenTheMostMetAndNeverWithARoom() throws {
+        let store = try Store(url: tempStoreURL())
+        let day = 86_400_000
+        func person(_ name: String, _ email: String) -> String { #"{"name":"\#(name)","email":"\#(email)"}"# }
+        let ash = person("Ash Lane", "ash@example.test"), bay = person("Bay Lane", "bay@example.test"), cy = person("Cy Lane", "cy@example.test")
+        try store.apply(changes("""
+        [
+          {"entity":"meeting","id":"a","record":{"id":"a","title":"One","startedAt":\(day),"attendees":[\(ash),\(person("Oak Room (4) [Display]", "c_0a1b2c3d@resource.calendar.google.com"))]}},
+          {"entity":"meeting","id":"b","record":{"id":"b","title":"Two","startedAt":\(2 * day),"attendees":[\(ash),\(bay)]}},
+          {"entity":"meeting","id":"c","record":{"id":"c","title":"Three","startedAt":\(3 * day),"attendees":[\(cy)]}},
+          {"entity":"folder","id":"alder","record":{"id":"alder","name":"Alder team","createdAt":1}},
+          {"entity":"folder","id":"birch","record":{"id":"birch","name":"Birch team","createdAt":1}},
+          {"entity":"folder","id":"cypress","record":{"id":"cypress","name":"Cypress team","createdAt":1}},
+          {"entity":"folderMembers","id":"alder","record":{"folderId":"alder","meetingIds":["a"]}},
+          {"entity":"folderMembers","id":"birch","record":{"folderId":"birch","meetingIds":["c"]}},
+          {"entity":"folderMembers","id":"cypress","record":{"folderId":"cypress","meetingIds":["a","b"]}}
+        ]
+        """), cursor: 1)
+        let catalog = try store.searchCatalog()
+        // Nothing typed: the latest met first, the most met among equals. Typed: the most met first, the latest among equals.
+        #expect(catalog.choices(.person).map(\.name) == ["Cy Lane", "Ash Lane", "Bay Lane"])
+        #expect(catalog.choices(.person, matching: "lane").map(\.name) == ["Ash Lane", "Cy Lane", "Bay Lane"])
+        #expect(catalog.choices(.folder).map(\.name) == ["Birch team", "Cypress team", "Alder team"])
+        #expect(catalog.choices(.folder, matching: "team").map(\.name) == ["Cypress team", "Birch team", "Alder team"])
+        // A room the desktop sent before it left rooms out is no person, company or attendee match.
+        #expect(catalog.choices(.company).isEmpty)
+        #expect(store.search("Oak", limit: 5).isEmpty)
+    }
+
     @Test func draftEntityChoicesCombineWithinAFilterAndIntersectAcrossFilters() throws {
         let store = try library(), catalog = try store.searchCatalog()
         let people = catalog.choices(.person)

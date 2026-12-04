@@ -60,7 +60,7 @@ extension Store {
 
     private func indexAttendees(_ attendees: [Attendee], meetingID: String) throws -> String {
         var words: [String] = []
-        for attendee in attendees {
+        for attendee in attendees where !attendee.isRoom {
             let email = attendee.email?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
             let name = attendee.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let key = email.isEmpty ? name.lowercased() : email

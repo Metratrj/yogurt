@@ -320,7 +320,8 @@ export async function granolaMcpItems(o: { signal?: AbortSignal; token(refresh: 
       const attendees = row.attendees ?? summary.attendees
       return { source_id:'granola:' + id, title:row.title || summary.title || t('Untitled meeting'), started_at:row.date ?? row.started_at ?? row.created_at ?? summary.date ?? summary.started_at ?? summary.created_at,
         summary:row.summary_markdown ?? row.summary ?? row.enhanced_notes, my_notes:row.private_notes_markdown ?? row.private_notes ?? row.notes,
-        attendees:Array.isArray(attendees) ? attendees.map(a => typeof a === 'string' ? { name:a } : { name:a.name || a.email, email:a.email }) : undefined, ...text }
+        // a plain string can hold "Name <address>": read as a participants line, its address (which can mark a room) is kept
+        attendees:Array.isArray(attendees) ? attendees.flatMap(a => typeof a === 'string' ? participants(a) : [{ name:a.name || a.email, email:a.email }]) : undefined, ...text }
     } })
   }
   return items

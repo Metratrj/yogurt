@@ -6,7 +6,7 @@ import { helperFile } from '../shared/platform'
 import type { Person } from './store'
 import type { Settings } from './settings'
 import { noteOwnEmail } from './vocab'
-import { normalizedEmail } from '../shared/people'
+import { isRoom, normalizedEmail } from '../shared/people'
 
 /** One meeting on the calendar, times in ms */
 export type CalEvent = { id: string; title: string; start: number; end: number; attendees: Person[]; url: string | null; calendar?: CalendarSource; aliases?: string[]; ownEmail?: string | null; declined?: boolean; solo?: boolean }
@@ -136,7 +136,8 @@ export function parseEvents(raw: unknown, hidden: string[] = []): CalEvent[] {
     if (ownEmail) { noteOwnEmail(ownEmail); rememberOwnEmail(ownEmail) }
     const attendees = (Array.isArray(r.attendees) ? r.attendees : []).flatMap((a: Record<string, unknown>) => {
       const name = str(a?.name), email = str(a?.email)
-      return name || email ? [{ name: name ?? email!, email }] : []
+      // a booked room is no guest (the helpers leave out the ones their calendar marks; this catches a room by address)
+      return (name || email) && !isRoom({ name, email }) ? [{ name: name ?? email!, email }] : []
     }).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }) || (a.email ?? '').localeCompare(b.email ?? ''))
     // Server IDs identify copies across calendars; recurring occurrences must keep their own times.
     const identity = str(r.externalId), calendarId = str(r.calendarId)

@@ -88,6 +88,27 @@ END:VCALENDAR`
   const events = (guest: string) => parseEvents(icsEvents(text(guest), at('2026-11-18T00:00:00Z'), at('2026-11-19T00:00:00Z'), link))
   expect(events('')[0]).toMatchObject({ solo: true })
   expect(events('ATTENDEE:mailto:guest@example.test')[0].solo).toBeUndefined()
+  // a booked room is no guest
+  expect(events('ATTENDEE;CN=Cedar Room (4);CUTYPE=ROOM:mailto:cedar@example.test')[0]).toMatchObject({ solo: true })
+})
+
+it('leaves booked rooms and resources out of the attendees: by CUTYPE, or by a Google resource address', () => {
+  const text = `BEGIN:VCALENDAR
+VERSION:2.0
+X-WR-CALNAME:self@example.test
+BEGIN:VEVENT
+UID:rooms
+DTSTART:20261118T100000Z
+DTEND:20261118T103000Z
+ORGANIZER:mailto:self@example.test
+ATTENDEE;CN=Quinn Lake;CUTYPE=INDIVIDUAL:mailto:quinn@example.test
+ATTENDEE;CN=Cedar Room (4);CUTYPE=ROOM:mailto:cedar@example.test
+ATTENDEE;CN=Projector;CUTYPE=RESOURCE:mailto:projector@example.test
+ATTENDEE;CN=Birch Room (6) [Display, Phone]:mailto:c_0a1b2c3d@resource.calendar.google.com
+END:VEVENT
+END:VCALENDAR`
+  const [event] = icsEvents(text, at('2026-11-18T00:00:00Z'), at('2026-11-19T00:00:00Z'), link)
+  expect(event.attendees).toEqual([{ name: 'Quinn Lake', email: 'quinn@example.test' }])
 })
 
 describe('a calendar link: events from an iCal feed, in the shape the Mac helper gives', () => {

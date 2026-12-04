@@ -8,14 +8,17 @@ public struct SearchEntity: Hashable, Identifiable, Sendable {
     public let count: Int
     public var id: String { "\(kind.rawValue):\(key)" }
 
+    /// its newest meeting's start, in ms since 1970; 0 for a folder with none
+    fileprivate let latest: Int
     fileprivate let nameKey: String
     private let addressKey: String
 
-    fileprivate init(kind: Kind, key: String, name: String, count: Int) {
+    fileprivate init(kind: Kind, key: String, name: String, count: Int, latest: Int) {
         self.kind = kind
         self.key = key
         self.name = name
         self.count = count
+        self.latest = latest
         nameKey = name.searchKey
         addressKey = kind == .folder ? "" : key.searchKey
     }
@@ -93,19 +96,28 @@ public struct MeetingSearch: Hashable, Sendable {
 }
 
 public struct SearchCatalog: Sendable {
-    private let groups: [SearchEntity.Kind: [SearchEntity]]
+    /// Nothing typed: the latest met first, the most met among equals. Typed: the most met first, the latest among equals.
+    private let recent: [SearchEntity.Kind: [SearchEntity]]
+    private let frequent: [SearchEntity.Kind: [SearchEntity]]
     private let repeatedNames: Set<String>
     public let hasMeetings: Bool
-    public var isEmpty: Bool { groups.isEmpty }
+    public var isEmpty: Bool { recent.isEmpty }
 
     fileprivate init(_ entities: [SearchEntity], hasMeetings: Bool) {
         self.hasMeetings = hasMeetings
-        groups = Dictionary(grouping: entities, by: \.kind).mapValues { group in
-            group.sorted {
-                let order = $0.name.localizedStandardCompare($1.name)
-                return order == .orderedSame ? $0.key < $1.key : order == .orderedAscending
+        let groups = Dictionary(grouping: entities, by: \.kind)
+        func sorted(_ first: KeyPath<SearchEntity, Int>, _ second: KeyPath<SearchEntity, Int>) -> [SearchEntity.Kind: [SearchEntity]] {
+            groups.mapValues { group in
+                group.sorted {
+                    if $0[keyPath: first] != $1[keyPath: first] { return $0[keyPath: first] > $1[keyPath: first] }
+                    if $0[keyPath: second] != $1[keyPath: second] { return $0[keyPath: second] > $1[keyPath: second] }
+                    let order = $0.name.localizedStandardCompare($1.name)
+                    return order == .orderedSame ? $0.key < $1.key : order == .orderedAscending
+                }
             }
         }
+        recent = sorted(\.latest, \.count)
+        frequent = sorted(\.count, \.latest)
         let byName = Dictionary(grouping: groups[.person] ?? []) { $0.nameKey }
         repeatedNames = Set(byName.compactMap { $1.count > 1 ? $0 : nil })
     }
@@ -116,7 +128,7 @@ public struct SearchCatalog: Sendable {
     public func choices(_ kind: SearchEntity.Kind, matching text: String = "", excluding tokens: [SearchEntity] = [],
                         limit: Int = .max) -> [SearchEntity] {
         guard limit > 0 else { return [] }
-        let group = groups[kind] ?? []
+        let group = (text.isEmpty ? recent : frequent)[kind] ?? []
         if text.isEmpty && tokens.isEmpty { return Array(group.prefix(limit)) }
         let needle = text.searchKey
         return Array(group.lazy.filter { entity in
@@ -130,20 +142,21 @@ extension Store {
         try db.transaction {
             let active = "FROM search_attendees a JOIN meetings m ON m.id = a.meeting_id WHERE m.trashed_at IS NULL"
             let people = try db.query("""
-                SELECT person_key, coalesce(min(name), person_key), count(*) \(active) GROUP BY person_key
-                """).map { SearchEntity(kind: .person, key: $0[0].string!, name: $0[1].string!, count: Int($0[2].int!)) }
+                SELECT person_key, coalesce(min(name), person_key), count(*), max(m.started_at) \(active) GROUP BY person_key
+                """).map { SearchEntity(kind: .person, key: $0[0].string!, name: $0[1].string!, count: Int($0[2].int!), latest: Int($0[3].int!)) }
             let companies = try db.query("""
-                SELECT domain, count(DISTINCT meeting_id) AS n \(active) AND domain IS NOT NULL AND domain IS NOT ?
+                SELECT domain, count(DISTINCT meeting_id) AS n, max(m.started_at) \(active) AND domain IS NOT NULL AND domain IS NOT ?
                 GROUP BY domain HAVING n < (SELECT count(DISTINCT meeting_id) \(active) AND domain IS NOT NULL)
                 """, [.of(ownCompanyDomain)]).map { row in
                     let domain = row[0].string!
                     let label = String(domain.prefix { $0 != "." }).replacing(/[-_]+/, with: " ").capitalized
-                    return SearchEntity(kind: .company, key: domain, name: label.isEmpty ? domain : label, count: Int(row[1].int!))
+                    return SearchEntity(kind: .company, key: domain, name: label.isEmpty ? domain : label, count: Int(row[1].int!),
+                                        latest: Int(row[2].int!))
                 }
             let folders = try db.query("""
-                SELECT f.id, f.name, count(m.id) FROM folders f LEFT JOIN folder_members fm ON fm.folder_id = f.id
+                SELECT f.id, f.name, count(m.id), coalesce(max(m.started_at), 0) FROM folders f LEFT JOIN folder_members fm ON fm.folder_id = f.id
                 LEFT JOIN meetings m ON m.id = fm.meeting_id AND m.trashed_at IS NULL GROUP BY f.id
-                """).map { SearchEntity(kind: .folder, key: $0[0].string!, name: $0[1].string!, count: Int($0[2].int!)) }
+                """).map { SearchEntity(kind: .folder, key: $0[0].string!, name: $0[1].string!, count: Int($0[2].int!), latest: Int($0[3].int!)) }
             let hasMeetings = try !db.query("SELECT 1 FROM meetings WHERE trashed_at IS NULL LIMIT 1").isEmpty
             return SearchCatalog(people + companies + folders, hasMeetings: hasMeetings)
         }

@@ -70,7 +70,7 @@ export function matchSearchPeople(query: string, people: Person[], chosen: Perso
   return { text, matches, suggestions }
 }
 
-/** This event's invitees lead, then recently met people, then other invitees that day. */
+/** This event's invitees lead, then the people met most (latest met first among equals), then other invitees that day. */
 export function attendeeSuggestions(query: string, known: Person[], attendees: Person[], me: string, events: CalEvent[] = [], eventId?: string | null): Person[] {
   const event = events.find(e => e.id === eventId || e.aliases?.includes(eventId!))
   const people = [...(event?.attendees ?? []), ...known, ...events.filter(e => e !== event).flatMap(e => e.attendees)]

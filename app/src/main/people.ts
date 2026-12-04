@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { Person } from './store'
-import { attendeeMembership, personEmail, resolvedPersonName } from '../shared/people'
+import { attendeeMembership, isRoom, personEmail, resolvedPersonName, sameAttendeeMembership } from '../shared/people'
 type PersonRow = { display_name: string | null; seen_names: string; first_seen: number; last_seen: number }
 export function rememberPeople(db: DatabaseSync, people: Person[], at = Date.now()) {
   const get = db.prepare('SELECT * FROM people WHERE email = ?')
@@ -42,5 +42,22 @@ export function mergePeople(into: DatabaseSync, from: DatabaseSync) {
     rememberPeople(into, (names.length ? names : [String(row.email)]).map(name => ({ name, email: String(row.email) })), Number(row.first_seen))
     into.prepare('UPDATE people SET display_name = coalesce(display_name, ?), last_seen = max(last_seen, ?) WHERE email = ?')
       .run(row.display_name, row.last_seen, personEmail(String(row.email)))
+  }
+}
+/**
+ * Booked rooms out of saved attendee lists (isRoom), for lists saved before imports left them out. Only the list changes:
+ * the notes' record of who they were written with, and a dismissed "people changed" hint, move with it, so no hint appears.
+ */
+export function forgetRooms(db: DatabaseSync, ids?: string[]) {
+  const rows = ids ? db.prepare('SELECT id, attendees, dismissed_attendees FROM meetings WHERE id IN (SELECT value FROM json_each(?))').all(JSON.stringify(ids))
+    : db.prepare('SELECT id, attendees, dismissed_attendees FROM meetings').all()
+  for (const r of rows) {
+    const people = JSON.parse(String(r.attendees)) as Person[], kept = people.filter(p => !isRoom(p))
+    if (kept.length === people.length) continue
+    const before = attendeeMembership(people), after = attendeeMembership(kept)
+    db.prepare('UPDATE meetings SET attendees = ?, dismissed_attendees = ? WHERE id = ?')
+      .run(JSON.stringify(kept), r.dismissed_attendees === before ? after : r.dismissed_attendees as string | null, r.id as string)
+    const written = db.prepare('SELECT written_with FROM notes WHERE meeting_id = ?').get(r.id as string)?.written_with
+    if (written != null && sameAttendeeMembership(String(written), before)) db.prepare('UPDATE notes SET written_with = ? WHERE meeting_id = ?').run(after, r.id as string)
   }
 }

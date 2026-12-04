@@ -1,4 +1,5 @@
 import { NOTES_MAX } from '../notes'
+import { isRoom } from '../../shared/people'
 import { TITLE_MAX, PEOPLE_MAX } from '../meeting'
 import { Refusal, bool, list, people, str, time, type Args } from './args'
 import type { Ctx, McpApp, McpDeps, Tool } from './server'
@@ -68,7 +69,8 @@ export function meetingImporter(d: ImportDeps, folderOf: Ctx['folderOf'], log: C
     const startedAt = time(a, 'started_at', { required: true })!
     const endedAt = time(a, 'ended_at')
     if (endedAt != null && endedAt < startedAt) throw new Refusal('ended_at is before started_at.')
-    const attendees = people(list(a, 'attendees', { max: PEOPLE_MAX }) ?? [], 'attendees')
+    // a booked room on the other app's invite is no guest (Granola's API, its CSV and Granola Connect all come here)
+    const attendees = people(list(a, 'attendees', { max: PEOPLE_MAX }) ?? [], 'attendees').filter(p => !isRoom(p))
     const text = str(a, 'transcript', { max: TEXT_MAX, keepSpace: true })
     const given = list(a, 'transcript_lines', { max: IMPORT_LINES_MAX })
     if (text && given) throw new Refusal('Give transcript or transcript_lines, not both.')

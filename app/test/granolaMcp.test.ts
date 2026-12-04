@@ -294,6 +294,17 @@ it('reads every participant shape Granola sends, so a long list never fails the 
   expect(await json(mcp, 'create_meeting', first)).toMatchObject({ title: 'first' })
 })
 
+it('keeps the address in a participant sent as plain text, so a booked room is left out on import', async () => {
+  const row = (id: string) => ({ id, title: id, date, summary: 'Fictional notes',
+    attendees: ['Quinn Lake <quinn@example.test>', 'Rae Fox', 'c_0a1b2c3d@resource.calendar.google.com'] })
+  const [first] = await readFixture(() => JSON.stringify({ meetings: [row('first'), row('second')] })).read()
+  expect(first.attendees).toEqual([{ name: 'Quinn Lake', email: 'quinn@example.test' }, { name: 'Rae Fox' },
+    { name: 'c_0a1b2c3d@resource.calendar.google.com', email: 'c_0a1b2c3d@resource.calendar.google.com' }])
+  const { mcp, store } = setup({ changes: true })
+  const saved = await json(mcp, 'create_meeting', first)
+  expect(store.meeting(saved.id)!.attendees).toEqual([{ name: 'Quinn Lake', email: 'quinn@example.test' }, { name: 'Rae Fox', email: null }])
+})
+
 it('brings in the notes of a meeting Granola has no transcript for', async () => {
   const f = readFixture(ids => '<meetings_data>' + ids.map(id => note(id)).join('') + '</meetings_data>', ({ meeting_id }) => meeting_id === 'first'
     ? text(JSON.stringify({ meeting_id, transcript: null, transcript_unavailable: { reason: 'no_transcript' } }))

@@ -7,6 +7,16 @@ export function matchingOwnEmail(people: Person[], emails: string[]): string | n
 }
 
 export const personEmail = (email: string) => email.trim().toLowerCase()
+/**
+ * A booked room or other resource on an invite, never a guest. Only what the source states, never a guess from a name:
+ * its participant type (iCal CUTYPE) is ROOM or RESOURCE, or its address is a Google Workspace resource's. A name-only
+ * entry counts when the name is that address.
+ */
+export function isRoom(person: { name?: string | null; email?: string | null }, type?: unknown): boolean {
+  if (typeof type === 'string' && /^(room|resource)$/i.test(type.trim())) return true
+  const address = (person.email?.trim() || person.name?.trim() || '').replace(/^mailto:/i, '')
+  return /^[^\s@<>]+@resource\.calendar\.google\.com$/i.test(address)
+}
 export const attendeePrivacy = (focused: boolean, text: string) => focused || text.includes('@')
 const membershipPrefix = 'members:'
 function membership(keys: string[]) {

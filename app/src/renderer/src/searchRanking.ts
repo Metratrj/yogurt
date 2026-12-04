@@ -10,6 +10,9 @@ export function searchSelectionKey(row: SelectionRow): string {
   return 'ask'
 }
 
+/** Equal matches: the one with the most meetings first, then the one with the latest meeting. */
+export const byMeetings = (a: { count: number; latestAt?: number }, b: { count: number; latestAt?: number }) => b.count - a.count || (b.latestAt ?? 0) - (a.latestAt ?? 0)
+
 const normalize = (text: string) => text.trim().toLocaleLowerCase().replace(/\s+/g, ' ')
 const words = (text: string) => text.split(/[^\p{L}\p{N}]+/u)
 

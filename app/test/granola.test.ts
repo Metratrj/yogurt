@@ -66,6 +66,15 @@ it('previews every page without reading a note, deduplicates overlapping pages a
   expect(bad).toHaveBeenCalledTimes(2)
 })
 
+it('leaves a booked room out of the people a Granola note brings', async () => {
+  const quinn = { name: 'Quinn Lake', email: 'quinn@example.test' }
+  const request = vi.fn<typeof fetch>().mockResolvedValueOnce(reply({ ...note, transcript: null,
+    attendees: [quinn, { name: 'Cedar Room (4) [Display]', email: 'c_0a1b2c3d@resource.calendar.google.com' }] }))
+  const { mcp, store } = setup({ changes: true })
+  const saved = await json(mcp, 'create_meeting', await granolaApi('fiction', request, noWait).read(note.id))
+  expect(store.meeting(saved.id)!.attendees).toEqual([quinn])
+})
+
 it('reads a large transcript in pages and skips the same document when it later comes from CSV', async () => {
   const line = { text: 'Launch day', speaker: { source: 'microphone', diarization_label: 'Speaker A' }, start_time: '2026-01-01T09:00:02Z', end_time: '2026-01-01T09:00:06Z' }
   const request = vi.fn<typeof fetch>().mockResolvedValueOnce(reply({}, 413)).mockResolvedValueOnce(reply(note))

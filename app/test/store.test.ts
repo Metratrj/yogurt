@@ -7,6 +7,8 @@ import { AUDIO_SPEAKER } from '../src/shared/audioUpload'
 import { transcriptSpeaker } from '../src/shared/transcript'
 import { previousSpeaker } from '../src/shared/transcriptReplacement'
 import { openStore, type Store } from '../src/main/store'
+import { mergeBackup } from '../src/main/backup'
+import { attendeeMembership } from '../src/shared/people'
 
 const dirs: string[] = []
 const stores: Store[] = []
@@ -599,4 +601,37 @@ it.each(['manual', 'queued', 'stopped'] as const)('recording startup clears obso
   expect(s.meeting(m.id)?.transcriptionPending).toBe(true)
   expect(s.transcriptionDraft(m.id)).toEqual([])
   expect(s.segments(m.id)).toMatchObject([line])
+})
+
+describe('booked rooms saved as attendees before imports left them out', () => {
+  const quinn = { name: 'Quinn Lake', email: 'quinn@example.test' }, rae = { name: 'Rae Fox', email: null }
+  const room = { name: 'Cedar Room (4) [Display]', email: 'c_0a1b2c3d@resource.calendar.google.com' }
+  const M = { title: 'Planning', startedAt: 1, endedAt: 2, eventId: null, app: null, state: 'done' as const }
+
+  it('leave saved lists once: everyone else, the rest of the meeting and its notes stay, no hint appears, and the iPhone hears', () => {
+    const d = mkdtempSync(join(tmpdir(), 'yogurt-store-')); dirs.push(d)
+    const file = join(d, 'y.db'), first = openStore(file)
+    const m = first.createMeeting({ ...M, attendees: [quinn, room, rae] }), other = first.createMeeting({ ...M, attendees: [quinn] })
+    first.setNotes(m.id, { mine: 'Mine', enhanced: 'Written' })
+    first.setWrittenWith(m.id, attendeeMembership([quinn, room, rae]))
+    first.setDismissedAttendees(m.id, attendeeMembership([quinn, room, rae]))
+    first.db.exec('PRAGMA user_version = 2')
+    const before = first.meeting(m.id)!, seq = Number(first.db.prepare('SELECT max(seq) AS n FROM companion_changes').get()!.n)
+    first.close()
+    const s = openStore(file); stores.push(s)
+    expect(s.meeting(m.id)).toEqual({ ...before, attendees: [quinn, rae] })
+    expect(s.meeting(other.id)!.attendees).toEqual([quinn])
+    expect(s.notes(m.id)).toMatchObject({ mine: 'Mine', enhanced: 'Written' })
+    expect(s.writtenWith(m.id)).toBe(attendeeMembership([quinn, rae]))
+    expect(s.attendeeNoticeDismissed(m.id, attendeeMembership([quinn, rae]))).toBe(true)
+    expect(s.db.prepare('SELECT entity_id FROM companion_changes WHERE seq > ?').all(seq).map(r => r.entity_id)).toEqual([m.id])
+    expect(s.searchPeople()).toEqual([quinn, rae])
+  })
+
+  it('a backup from before brings none back', () => {
+    const from = fresh(), into = fresh()
+    const m = from.createMeeting({ ...M, attendees: [room, quinn] })
+    mergeBackup(into.db, from.db)
+    expect(into.meeting(m.id)!.attendees).toEqual([quinn])
+  })
 })

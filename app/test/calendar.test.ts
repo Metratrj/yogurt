@@ -34,6 +34,11 @@ describe('parseEvents', () => {
     const ev = parseEvents([row('Dana'), row('Mine'), { ...row('Mine'), id: 'E10:2026-11-02T18:00:00Z' }])
     expect(ev.map((e) => e.id)).toEqual(['E9:2026-11-02T18:00:00Z', 'E10:2026-11-02T18:00:00Z'])
   })
+  it('leaves out a booked room the helper could not tell apart, by its Google resource address', () => {
+    const attendees = [{ name: 'Quinn Lake', email: 'quinn@example.test' }, { name: 'Birch Room (6) [Display, Phone]', email: 'c_0a1b2c3d@resource.calendar.google.com' }]
+    const row = { id: 'event', start: '2026-11-03T18:00:00Z', end: '2026-11-03T19:00:00Z', attendees }
+    expect(parseEvents([row])[0].attendees).toEqual([attendees[0]])
+  })
   it('skips rows it cannot read', () => {
     expect(parseEvents([{ title: 'x' }, null, 'no'])).toEqual([])
     expect(parseEvents({ not: 'a list' })).toEqual([])

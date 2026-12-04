@@ -1,4 +1,5 @@
 import ICAL from 'ical.js'
+import { isRoom } from '../../shared/people'
 
 /**
  * A calendar link's iCal feed read as the Mac helper's `events` answer (calendar.ts parseEvents reads either), so
@@ -46,7 +47,8 @@ function people(c: ICAL.Component, me: string | null): RawEvent['attendees'] {
     const cn = p.getParameter('cn')
     const name = typeof cn === 'string' && cn.trim() ? cn.trim() : null
     const key = address ?? name
-    if (!key || seen.has(key) || (me && address === me)) continue
+    // a booked room is no guest: the invite says so (CUTYPE), or its address does
+    if (!key || seen.has(key) || (me && address === me) || isRoom({ name, email: address }, p.getParameter('cutype'))) continue
     seen.add(key)
     out.push({ name: name ?? address, email: address })
   }

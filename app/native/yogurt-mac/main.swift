@@ -60,6 +60,8 @@ func status() -> String {
 }
 
 func needAccess() { if status() != "granted" { fail("Yogurt doesn't have access to Calendar yet. Allow it in System Settings → Privacy & Security → Calendars.") } }
+/// A booked room or other resource on an invite, never a guest: the calendar's own type for it, never a guess from its name.
+func isRoom(_ p: EKParticipant) -> Bool { p.participantType == .room || p.participantType == .resource }
 
 // MARK: Core Audio
 
@@ -675,8 +677,8 @@ case "events":
       if me.url.absoluteString.hasPrefix("mailto:") { o["me"] = String(me.url.absoluteString.dropFirst(7)) }
       if me.participantStatus == .declined { o["declined"] = true }
     }
-    // everyone but the person using this Mac
-    o["attendees"] = (e.attendees ?? []).filter { !$0.isCurrentUser }.prefix(50).map { a -> [String: Any] in
+    // everyone but the person using this Mac, and no booked rooms
+    o["attendees"] = (e.attendees ?? []).filter { !$0.isCurrentUser && !isRoom($0) }.prefix(50).map { a -> [String: Any] in
       let mail = a.url.absoluteString.hasPrefix("mailto:") ? String(a.url.absoluteString.dropFirst(7)) : nil
       return ["name": a.name ?? mail ?? "", "email": mail as Any? ?? NSNull()]
     }
