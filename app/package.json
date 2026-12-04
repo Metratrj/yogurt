@@ -10,6 +10,7 @@
     "test": "vitest run",
     "e2e": "node scripts/native.mjs && electron-vite build && playwright test",
     "native": "node scripts/native.mjs",
+    "native:openvino": "node scripts/native.mjs --openvino",
     "typecheck": "tsc -p ."
   },
   "dependencies": {

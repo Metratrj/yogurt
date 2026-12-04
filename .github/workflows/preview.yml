@@ -8,6 +8,8 @@
 name: Preview builds
 
 on:
+  push:
+    branches: ['feat/intel-npu-openvino-whisper']
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -107,8 +109,15 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Typecheck
         run: pnpm -r typecheck
+      - name: OpenVINO runtime (cached)
+        uses: actions/cache@v4
+        with:
+          path: app/native/.openvino
+          key: openvino-2026.5.0-${{ runner.os }}
       # unit tests run in ci.yml; a slower runner here only trips their timing checks
       - name: Build (helpers, whisper-server, app)
+        env:
+          YOGURT_OPENVINO: '1'
         run: pnpm -C app build
       # a release signs in to Azure with GitHub's token for this run, so no password or key is stored anywhere
       - name: Sign in to Azure (Windows release)

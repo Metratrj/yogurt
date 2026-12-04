@@ -97,9 +97,9 @@ jobs:
             "$dumpbin" -nologo -headers whisper-server.exe | grep -i 'subsystem'
           else
             for f in whisper-server parakeet-server *.so; do echo "== $f"; readelf -d "$f" | grep -E 'NEEDED|RUNPATH|RPATH'; done | tee deps.txt
-            ! grep NEEDED deps.txt | grep -vE '\[(libc\.so\.6|libm\.so\.6|libstdc\+\+\.so\.6|libgcc_s\.so\.1|libpthread\.so\.0|libdl\.so\.2|ld-linux-x86-64\.so\.2|libvulkan\.so\.1|libwhisper\.so|libparakeet\.so|libggml\.so|libggml-base\.so)\]'
-            grep -q 'RUNPATH.*\$ORIGIN' <(readelf -d whisper-server)
-            grep -q 'RUNPATH.*\$ORIGIN' <(readelf -d parakeet-server)
+            ! grep NEEDED deps.txt | grep -vE '\[(libc\.so\.6|libm\.so\.6|libstdc\+\+\.so\.6|libgcc_s\.so\.1|libpthread\.so\.0|libdl\.so\.2|librt\.so\.1|libutil\.so\.1|ld-linux-x86-64\.so\.2|libvulkan\.so\.1|libOpenCL\.so\.1|libze_loader\.so\.1|libwhisper\.so|libparakeet\.so|libggml\.so|libggml-base\.so|libopenvino\.so\.[0-9]+|libopenvino_[^]]+\.so(\.[0-9]+)?|libtbb\.so\.[0-9]+|libtbbbind[^]]*\.so\.[0-9]+|libhwloc\.so\.[0-9]+|libz\.so\.1)\]'
+            grep -qE '(RPATH|RUNPATH).*\$ORIGIN' <(readelf -d whisper-server)
+            grep -qE '(RPATH|RUNPATH).*\$ORIGIN' <(readelf -d parakeet-server)
             rm deps.txt
             # the newest glibc any file asks for: 2.35 at most (Ubuntu 22.04)
             newest=$(for f in whisper-server parakeet-server *.so; do objdump -T "$f"; done | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)
