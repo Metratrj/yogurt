@@ -1,0 +1,384 @@
+diff --git a/examples/server/server.cpp b/examples/server/server.cpp
+index 013fb37..281deec 100644
+--- a/examples/server/server.cpp
++++ b/examples/server/server.cpp
+@@ -18,7 +18,11 @@
+ #include <csignal>
+ #include <atomic>
+ #include <functional>
++#include <algorithm>
++#include <cctype>
+ #include <cstdlib>
++#include <cstring>
++#include <filesystem>
+ #if defined (_WIN32)
+ #include <windows.h>
+ #endif
+@@ -116,7 +120,9 @@ struct whisper_params {
+     std::string model                  = "models/ggml-base.en.bin";
+     std::string response_format        = json_format;
+     std::string tdrz_speaker_turn      = " [SPEAKER_TURN]"; // TODO: set from command line
+-    std::string openvino_encode_device = "CPU";
++    std::string openvino_encode_device = "NPU";
++    std::string openvino_model_path    = "";
++    std::string openvino_cache_dir     = "";
+     std::string dtw                    = "";
+ 
+     // Voice Activity Detection (VAD) parameters
+@@ -165,7 +171,9 @@ void whisper_print_usage(int /*argc*/, char ** argv, const whisper_params & para
+     fprintf(stderr, "             --prompt PROMPT             [%-7s] initial prompt\n",                                 params.prompt.c_str());
+     fprintf(stderr, "             --carry-initial-prompt      [%-7s] always prepend initial prompt\n",                  params.carry_initial_prompt ? "true" : "false");
+     fprintf(stderr, "  -m FNAME,  --model FNAME               [%-7s] model path\n",                                     params.model.c_str());
+-    fprintf(stderr, "  -oved D,   --ov-e-device DNAME         [%-7s] the OpenVINO device used for encode inference\n",  params.openvino_encode_device.c_str());
++    fprintf(stderr, "  -oved D,   --ov-e-device DNAME         [%-7s] the OpenVINO device(s) used for encode inference\n",  params.openvino_encode_device.c_str());
++    fprintf(stderr, "  -ovm FNAME,--ov-e-model FNAME          [%-7s] path to OpenVINO encoder XML model\n",                params.openvino_model_path.c_str());
++    fprintf(stderr, "  -ovcd DIR, --ov-cache-dir DIR          [%-7s] OpenVINO compiled model cache directory\n",            params.openvino_cache_dir.c_str());
+     // server params
+     fprintf(stderr, "  -dtw MODEL --dtw MODEL                 [%-7s] compute token-level timestamps\n",                          params.dtw.c_str());
+     fprintf(stderr, "  --host HOST,                           [%-7s] Hostname/ip-adress for the server\n",                       sparams.hostname.c_str());
+@@ -199,6 +207,9 @@ bool whisper_params_parse(int argc, char ** argv, whisper_params & params, serve
+     if (const char * env_device = std::getenv("WHISPER_ARG_DEVICE")) {
+         params.gpu_device = std::stoi(env_device);
+     }
++    if (const char * env_ov_cache = std::getenv("WHISPER_OPENVINO_CACHE_DIR")) {
++        params.openvino_cache_dir = env_ov_cache;
++    }
+ 
+     for (int i = 1; i < argc; i++) {
+         std::string arg = argv[i];
+@@ -238,6 +249,8 @@ bool whisper_params_parse(int argc, char ** argv, whisper_params & params, serve
+         else if (                   arg == "--carry-initial-prompt")      { params.carry_initial_prompt      = true; }
+         else if (arg == "-m"     || arg == "--model")                     { params.model                     = argv[++i]; }
+         else if (arg == "-oved"  || arg == "--ov-e-device")               { params.openvino_encode_device    = argv[++i]; }
++        else if (arg == "-ovm"   || arg == "--ov-e-model")                { if (i + 1 < argc) params.openvino_model_path = argv[++i]; }
++        else if (arg == "-ovcd"  || arg == "--ov-cache-dir")              { if (i + 1 < argc) params.openvino_cache_dir  = argv[++i]; }
+         else if (arg == "-dtw"   || arg == "--dtw")                       { params.dtw                       = argv[++i]; }
+         else if (arg == "-ng"    || arg == "--no-gpu")                    { params.use_gpu                   = false; }
+         else if (arg == "-dev"   || arg == "--device")                    { params.gpu_device                = std::stoi(argv[++i]); }
+@@ -638,6 +651,153 @@ void get_req_parameters(const Request & req, whisper_params & params)
+ 
+ }  // namespace
+ 
++
++static std::string yogurt_ascii_lower(std::string s) {
++    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return (char) std::tolower(c); });
++    return s;
++}
++
++static std::string yogurt_trim(const std::string & s) {
++    size_t a = 0;
++    while (a < s.size() && std::isspace((unsigned char) s[a])) ++a;
++    size_t b = s.size();
++    while (b > a && std::isspace((unsigned char) s[b - 1])) --b;
++    return s.substr(a, b - a);
++}
++
++static bool yogurt_is_quant_suffix(const std::string & raw) {
++    const std::string s = yogurt_ascii_lower(raw);
++    if (s == "f16" || s == "f32") return true;
++    size_t idx = 0;
++    if (s.rfind("iq", 0) == 0) idx = 2;
++    else if (s.rfind("q", 0) == 0) idx = 1;
++    else return false;
++    if (idx >= s.size() || !std::isdigit((unsigned char) s[idx])) return false;
++    const size_t underscore = s.find('_', idx);
++    if (underscore == std::string::npos || underscore + 1 >= s.size()) return false;
++    for (size_t i = idx; i < s.size(); ++i) {
++        const unsigned char c = (unsigned char) s[i];
++        if (!std::isalnum(c) && c != '_') return false;
++    }
++    return true;
++}
++
++static std::string yogurt_strip_quant_suffix(const std::string & stem) {
++    const size_t sep = stem.find_last_of("/\\");
++    const size_t start = sep == std::string::npos ? 0 : sep + 1;
++    const size_t dash = stem.rfind('-');
++    if (dash == std::string::npos || dash <= start) return stem;
++    if (yogurt_is_quant_suffix(stem.substr(dash + 1))) {
++        return stem.substr(0, dash);
++    }
++    return stem;
++}
++
++static std::string yogurt_openvino_bin_for_xml(const std::string & xml_path) {
++    if (xml_path.size() >= 4 && yogurt_ascii_lower(xml_path.substr(xml_path.size() - 4)) == ".xml") {
++        return xml_path.substr(0, xml_path.size() - 4) + ".bin";
++    }
++    return xml_path + ".bin";
++}
++
++static std::string yogurt_resolve_openvino_encoder(const std::string & ggml_model_path, const std::string & explicit_xml) {
++    std::vector<std::string> candidates;
++    if (!explicit_xml.empty()) {
++        candidates.push_back(explicit_xml);
++    } else {
++        const size_t sep = ggml_model_path.find_last_of("/\\");
++        const size_t dot = ggml_model_path.rfind('.');
++        const std::string stem = (dot != std::string::npos && (sep == std::string::npos || dot > sep))
++            ? ggml_model_path.substr(0, dot)
++            : ggml_model_path;
++        candidates.push_back(stem + "-encoder-openvino.xml");
++        const std::string base = yogurt_strip_quant_suffix(stem);
++        if (base != stem) {
++            candidates.push_back(base + "-encoder-openvino.xml");
++        }
++    }
++    for (const auto & xml : candidates) {
++        const std::string bin = yogurt_openvino_bin_for_xml(xml);
++        std::error_code ec1, ec2;
++        if (std::filesystem::is_regular_file(std::filesystem::u8path(xml), ec1) &&
++            std::filesystem::is_regular_file(std::filesystem::u8path(bin), ec2)) {
++            return xml;
++        }
++    }
++    return "";
++}
++
++static void yogurt_init_openvino_encoder(
++        struct whisper_context * ctx,
++        const std::string & ggml_model_path,
++        const whisper_params & params) {
++    if (std::strstr(whisper_print_system_info(), "OPENVINO = 1") == nullptr) {
++        fprintf(stderr, "whisper_openvino: whisper-server built without OpenVINO; using default ggml encoder\n");
++        fflush(stderr);
++        return;
++    }
++
++    const std::string device_spec = yogurt_trim(params.openvino_encode_device);
++    const std::string device_lower = yogurt_ascii_lower(device_spec);
++    if (device_spec.empty() || device_lower == "off" || device_lower == "none") {
++        fprintf(stderr, "whisper_openvino: disabled; using default ggml encoder\n");
++        fflush(stderr);
++        return;
++    }
++
++    const std::string xml_path = yogurt_resolve_openvino_encoder(ggml_model_path, params.openvino_model_path);
++    if (xml_path.empty()) {
++        fprintf(stderr, "whisper_openvino: no OpenVINO encoder IR found for '%s'; using default ggml encoder\n",
++                ggml_model_path.c_str());
++        fflush(stderr);
++        return;
++    }
++
++    const char * cache_dir_cstr = nullptr;
++    if (!params.openvino_cache_dir.empty()) {
++        std::error_code ec;
++        std::filesystem::create_directories(std::filesystem::u8path(params.openvino_cache_dir), ec);
++        if (ec) {
++            fprintf(stderr, "whisper_openvino: warning: could not create cache_dir '%s' (%s); continuing without custom cache\n",
++                    params.openvino_cache_dir.c_str(), ec.message().c_str());
++        } else {
++            cache_dir_cstr = params.openvino_cache_dir.c_str();
++        }
++    }
++
++    std::vector<std::string> devices;
++    if (device_spec.find(':') != std::string::npos) {
++        devices.push_back(device_spec);
++    } else {
++        std::stringstream ss(device_spec);
++        std::string item;
++        while (std::getline(ss, item, ',')) {
++            item = yogurt_trim(item);
++            if (!item.empty()) {
++                devices.push_back(item);
++            }
++        }
++    }
++
++    for (const auto & dev : devices) {
++        fprintf(stderr, "whisper_openvino: trying device '%s' with encoder '%s' (cache_dir='%s')\n",
++                dev.c_str(), xml_path.c_str(), cache_dir_cstr ? cache_dir_cstr : "(default)");
++        fflush(stderr);
++        const int rc = whisper_ctx_init_openvino_encoder(ctx, xml_path.c_str(), dev.c_str(), cache_dir_cstr);
++        if (rc == 0) {
++            fprintf(stderr, "whisper_openvino: encoder initialized on device '%s'\n", dev.c_str());
++            fflush(stderr);
++            return;
++        }
++        fprintf(stderr, "whisper_openvino: warning: failed to initialize OpenVINO encoder on device '%s' (rc=%d); falling back\n",
++                dev.c_str(), rc);
++        fflush(stderr);
++    }
++
++    fprintf(stderr, "whisper_openvino: warning: no OpenVINO device succeeded; falling back to default ggml encoder\n");
++    fflush(stderr);
++}
++
+ int main(int argc, char ** argv) {
+     ggml_backend_load_all();
+ 
+@@ -730,8 +890,8 @@ int main(int argc, char ** argv) {
+         return 3;
+     }
+ 
+-    // initialize openvino encoder. this has no effect on whisper.cpp builds that don't have OpenVINO configured
+-    whisper_ctx_init_openvino_encoder(ctx, nullptr, params.openvino_encode_device.c_str(), nullptr);
++    // initialize openvino encoder when IR files are available, falling back cleanly to default ggml encoder
++    yogurt_init_openvino_encoder(ctx, params.model, params);
+     state.store(SERVER_STATE_READY);
+ 
+ 
+@@ -1208,8 +1368,8 @@ int main(int argc, char ** argv) {
+             exit(1);
+         }
+ 
+-        // initialize openvino encoder. this has no effect on whisper.cpp builds that don't have OpenVINO configured
+-        whisper_ctx_init_openvino_encoder(ctx, nullptr, params.openvino_encode_device.c_str(), nullptr);
++        // initialize openvino encoder when IR files are available, falling back cleanly to default ggml encoder
++        yogurt_init_openvino_encoder(ctx, model, params);
+ 
+         state.store(SERVER_STATE_READY);
+         const std::string success = "Load was successful!";
+diff --git a/src/openvino/whisper-openvino-encoder.cpp b/src/openvino/whisper-openvino-encoder.cpp
+index 4d9ce12..36a7c88 100644
+--- a/src/openvino/whisper-openvino-encoder.cpp
++++ b/src/openvino/whisper-openvino-encoder.cpp
+@@ -1,7 +1,9 @@
+ #include "openvino/whisper-openvino-encoder.h"
+ #include "ggml.h"
++#include "ggml-backend.h"
+ #include <openvino/openvino.hpp>
+-#include <iostream>
++#include <cstdio>
++#include <vector>
+ 
+ struct whisper_openvino_context {
+     ov::InferRequest inferRequest;
+@@ -17,30 +19,34 @@ struct whisper_openvino_context * whisper_openvino_init(const char* path_model,
+     }
+ 
+     fprintf(stderr, "%s: path_model = %s, device = %s, cache_dir = %s\n",
+-        __func__, path_model, device, cache_dir ? cache_dir : "(not set)");
++        __func__, path_model, device, (cache_dir && cache_dir[0] != '\0') ? cache_dir : "(not set)");
+ 
+-	whisper_openvino_context *context = new whisper_openvino_context;
++    whisper_openvino_context *context = new whisper_openvino_context;
+     try {
+         ov::Core core;
+ 
+-        if (cache_dir) {
++        if (cache_dir && cache_dir[0] != '\0') {
+             // enables caching of device-specific 'blobs' during core.compile_model
+             // routine. This speeds up calls to compile_model for successive runs.
+             core.set_property(ov::cache_dir(cache_dir));
+         }
+ 
+-        //Read the OpenVINO encoder IR (.xml/.bin) from disk, producing an ov::Model object.
++        // Read the OpenVINO encoder IR (.xml/.bin) from disk, producing an ov::Model object.
+         std::shared_ptr<ov::Model> model = core.read_model(path_model);
+ 
+-        // Produce a compiled-model object, given the device ("CPU", "GPU", etc.)
++        // Produce a compiled-model object, given the device ("NPU", "GPU", "CPU", etc.)
+         auto compiledModel = core.compile_model(model, device);
+ 
+-        // From the compiled model object, create an infer request. This is the thing that we
+-        //  we will use later on to trigger inference execution.
++        // From the compiled model object, create an infer request.
+         context->inferRequest = compiledModel.create_infer_request();
+     }
+     catch (const std::exception& error) {
+-        std::cout << "in openvino encoder compile routine: exception: " << error.what() << std::endl;
++        fprintf(stderr, "%s: openvino encoder compile exception: %s\n", __func__, error.what());
++        delete context;
++        context = nullptr;
++    }
++    catch (...) {
++        fprintf(stderr, "%s: unknown exception during openvino encoder compile\n", __func__);
+         delete context;
+         context = nullptr;
+     }
+@@ -49,7 +55,7 @@ struct whisper_openvino_context * whisper_openvino_init(const char* path_model,
+ }
+ 
+ void whisper_openvino_free(struct whisper_openvino_context * ctx) {
+-    if( ctx ) {
++    if (ctx) {
+         delete ctx;
+     }
+ }
+@@ -77,30 +83,54 @@ int whisper_openvino_encode(
+     }
+ 
+     try {
++        const bool mel_host = !mel->buffer || ggml_backend_buffer_is_host(mel->buffer);
++        const bool out_host = !out->buffer || ggml_backend_buffer_is_host(out->buffer);
++
++        std::vector<float> mel_stage;
++        std::vector<float> out_stage;
+ 
+-        //wrap the passed-in mel ggml_tensor as an OpenVINO Tensor object, and set as input tensor to infer request
++        // wrap the passed-in mel ggml_tensor as an OpenVINO Tensor object, and set as input tensor to infer request
+         {
+-            // note, we populate shape & stride dimensions in opposite order from how they are listed in ne / nb arrays
+-            ov::Shape input_shape = { 1, (unsigned long long)mel->ne[1], (unsigned long long)mel->ne[0] };
+-            ov::Strides input_strides = { mel->nb[2], mel->nb[1], mel->nb[0] };
+-            ov::Tensor input_tensor(ov::element::f32, input_shape, mel->data, input_strides);
+-            ctx->inferRequest.set_input_tensor(input_tensor);
++            const ov::Shape input_shape = { 1, (unsigned long long)mel->ne[1], (unsigned long long)mel->ne[0] };
++            if (mel_host) {
++                const ov::Strides input_strides = { mel->nb[2], mel->nb[1], mel->nb[0] };
++                ov::Tensor input_tensor(ov::element::f32, input_shape, mel->data, input_strides);
++                ctx->inferRequest.set_input_tensor(input_tensor);
++            } else {
++                mel_stage.resize((size_t) ggml_nelements(mel));
++                ggml_backend_tensor_get(mel, mel_stage.data(), 0, ggml_nbytes(mel));
++                ov::Tensor input_tensor(ov::element::f32, input_shape, mel_stage.data());
++                ctx->inferRequest.set_input_tensor(input_tensor);
++            }
+         }
+ 
+-        //wrap the passed-in out ggml_tensor as an OpenVINO Tensor object, and set as output tensor to infer request
++        // wrap the passed-in out ggml_tensor as an OpenVINO Tensor object, and set as output tensor to infer request
+         {
+-            // note, we populate shape & stride dimensions in opposite order from how they are listed in ne / nb arrays
+-            ov::Shape output_shape = { 1, (unsigned long long)out->ne[1], (unsigned long long)out->ne[0] };
+-            ov::Strides output_strides = { out->nb[2], out->nb[1], out->nb[0] };
+-            ov::Tensor out_tensor(ov::element::f32, output_shape, out->data, output_strides);
+-            ctx->inferRequest.set_output_tensor(out_tensor);
++            const ov::Shape output_shape = { 1, (unsigned long long)out->ne[1], (unsigned long long)out->ne[0] };
++            if (out_host) {
++                const ov::Strides output_strides = { out->nb[2], out->nb[1], out->nb[0] };
++                ov::Tensor out_tensor(ov::element::f32, output_shape, out->data, output_strides);
++                ctx->inferRequest.set_output_tensor(out_tensor);
++            } else {
++                out_stage.resize((size_t) ggml_nelements(out));
++                ov::Tensor out_tensor(ov::element::f32, output_shape, out_stage.data());
++                ctx->inferRequest.set_output_tensor(out_tensor);
++            }
+         }
+ 
+-        //run inference
++        // run inference
+         ctx->inferRequest.infer();
++
++        if (!out_host) {
++            ggml_backend_tensor_set(out, out_stage.data(), 0, ggml_nbytes(out));
++        }
+     }
+     catch (const std::exception& error) {
+-        std::cout << "in openvino encode inference execution routine: exception: " << error.what() << std::endl;
++        fprintf(stderr, "%s: openvino encode inference exception: %s\n", __func__, error.what());
++        return 0;
++    }
++    catch (...) {
++        fprintf(stderr, "%s: unknown exception during openvino encode inference\n", __func__);
+         return 0;
+     }
+ 
+diff --git a/src/whisper.cpp b/src/whisper.cpp
+index b19c3e2..ed0e59f 100644
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -2487,7 +2487,9 @@ static bool whisper_encode_internal(
+                     return false;
+                 }
+ #elif defined(WHISPER_USE_OPENVINO)
+-                whisper_openvino_encode(wstate.ctx_openvino, mel, wstate.embd_enc);
++                if (!whisper_openvino_encode(wstate.ctx_openvino, mel, wstate.embd_enc)) {
++                    return false;
++                }
+ #endif
+             }
+         }

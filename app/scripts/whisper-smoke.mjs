@@ -31,6 +31,7 @@ const { values: a } = parseArgs({
   options: {
     bin: { type: 'string' }, model: { type: 'string' }, vad: { type: 'string' }, wav: { type: 'string' },
     expect: { type: 'string' }, runs: { type: 'string', default: '3' }, label: { type: 'string' }, silence: { type: 'boolean' }, 'unicode-dir': { type: 'boolean' }, threads: { type: 'string' }, engine: { type: 'string' }, cpu: { type: 'boolean' },
+    'ov-device': { type: 'string' }, 'ov-cache-dir': { type: 'string' },
   },
 })
 if (!a.bin || !a.model || !a.wav) { console.error('--bin, --model and --wav are needed'); process.exit(2) }
@@ -64,7 +65,13 @@ const silenceWav = (ms) => {
   return b
 }
 
-const srv = createWhisperServer({ binary: a.bin, model: a.model, vadModel: a.vad, threads, startTimeoutMs: 300_000, ...(a.engine === 'parakeet' ? { engine: 'parakeet' } : {}), ...(a.cpu ? { cpuOnly: true } : {}) })
+const srv = createWhisperServer({
+  binary: a.bin, model: a.model, vadModel: a.vad, threads, startTimeoutMs: 300_000,
+  ...(a.engine === 'parakeet' ? { engine: 'parakeet' } : {}),
+  ...(a.cpu ? { cpuOnly: true } : {}),
+  ...(a['ov-device'] ? { openvinoDevice: a['ov-device'] } : {}),
+  ...(a['ov-cache-dir'] ? { openvinoCacheDir: a['ov-cache-dir'] } : {}),
+})
 const t0 = performance.now()
 let failed = false
 try {

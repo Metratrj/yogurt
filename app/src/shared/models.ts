@@ -5,6 +5,7 @@ export type LocalModel = {
   purpose: string
   bytes: number
   inUse: boolean
+  openvino?: boolean
   fraction?: number
   blocked?: ModelBlock
 }

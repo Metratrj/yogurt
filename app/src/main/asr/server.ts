@@ -5,6 +5,7 @@ import { createServer } from 'node:net'
 import { availableParallelism } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { helperFile } from '../../shared/platform'
+import { openvinoDevicePref, resolveOpenVinoEncoder } from './openvino'
 import { requestTimeoutMs } from './transcribe'
 
 /**
@@ -112,6 +113,10 @@ type Opts = {
   checkGpu?: (url: string) => Promise<boolean>
   /** start on the processor (a smaller model taking over in a meeting that already set the graphics card aside) */
   cpuOnly?: boolean
+  /** directory where OpenVINO caches compiled NPU/GPU encoder blobs across launches */
+  openvinoCacheDir?: string
+  /** override preferred OpenVINO encoder device chain (e.g. 'NPU', 'NPU,GPU', 'CPU', 'OFF') */
+  openvinoDevice?: string
 }
 
 /** a meeting relaunches a dead or hung server at most this often, waiting longer each time */
@@ -165,6 +170,10 @@ export function createWhisperServer(o: Opts) {
   const GPU_HANGS = 2
   /** launches Yogurt itself ended (quitting, stopping): dying while loading is then no sign of a graphics driver (#127) */
   const ended = new WeakSet<ChildProcess>()
+  /** OpenVINO was disabled for this server after crashing while loading */
+  let openvinoOff = false
+  /** OpenVINO device reported by whisper-server on stderr for the current launch */
+  let activeOpenVinoDevice: string | null = null
 
   const launch = async (): Promise<string> => {
     if (o.pidFile) { mkdirSync(dirname(o.pidFile), { recursive: true }); killStale(o.pidFile, o.lookup) }
@@ -175,6 +184,21 @@ export function createWhisperServer(o: Opts) {
     if (o.engine !== 'parakeet') args.push('-bs', '5')
     if (o.vadModel && o.engine !== 'parakeet') args.push('--vad', '-vm', o.vadModel)
     if (cpuOnly) args.push('-ng')
+    const ovPref = o.engine === 'parakeet' || process.platform === 'darwin'
+      ? 'OFF'
+      : openvinoOff ? 'OFF' : (o.openvinoDevice ?? openvinoDevicePref(process.env))
+    const ovEncoder = ovPref.toUpperCase() !== 'OFF' && ovPref.toUpperCase() !== 'NONE'
+      ? resolveOpenVinoEncoder(o.model)
+      : null
+    if (ovEncoder) {
+      if (o.openvinoCacheDir) mkdirSync(o.openvinoCacheDir, { recursive: true })
+      args.push('-oved', ovPref, '--ov-e-model', ovEncoder.xml)
+      if (o.openvinoCacheDir) args.push('--ov-cache-dir', o.openvinoCacheDir)
+      console.info('ASR', `${name} OpenVINO encoder ${basename(ovEncoder.xml)} (device: ${ovPref}${o.openvinoCacheDir ? `, cache: ${o.openvinoCacheDir}` : ''})`)
+    } else if (openvinoOff && o.engine !== 'parakeet' && process.platform !== 'darwin') {
+      args.push('-oved', 'OFF')
+    }
+    activeOpenVinoDevice = null
     // which model goes in the log too: a report of poor transcripts needs to know if a smaller model was picked (#107)
     console.info('ASR', `${name} starts with ${basename(o.model)} on ${cpuOnly ? 'the processor' : 'the graphics card if it can'}`)
     const p = spawn(o.binary, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
@@ -185,10 +209,20 @@ export function createWhisperServer(o: Opts) {
     let err = ''
     // which graphics card whisper took goes in the log (on a computer with two, it says if it took the right one)
     let told = false
+    let ovTold = false
+    let ovWarnTold = false
     p.stderr?.on('data', (d: Buffer) => {
       err = (err + d.toString()).slice(-2000)
       const dev = !told && err.match(/(?:whisper|parakeet)_backend_init_gpu: using (\S+) backend/)?.[1]
       if (dev) { told = true; console.info('ASR', `${name} runs on ${dev}`) }
+      if (!ovTold) {
+        const ovDev = err.match(/whisper_openvino: encoder initialized on device '([^']+)'/)?.[1]
+        if (ovDev) { ovTold = true; activeOpenVinoDevice = ovDev; console.info('ASR', `${name} uses OpenVINO encoder on ${ovDev}`) }
+      }
+      if (!ovWarnTold) {
+        const ovWarn = err.match(/whisper_openvino: warning: ([^\r\n]+)/)?.[1]
+        if (ovWarn) { ovWarnTold = true; console.warn('ASR', `${name} OpenVINO: ${ovWarn}`) }
+      }
     })
     const gone = new Promise<never>((_, reject) => {
       p.once('error', (e) => reject(new Error(`${name} could not start: ${e.message}`)))
@@ -196,13 +230,13 @@ export function createWhisperServer(o: Opts) {
     })
     gone.catch(() => {})
     p.once('exit', () => {
-      if (child === p) { child = null; address = null; died = true }
+      if (child === p) { child = null; address = null; died = true; activeOpenVinoDevice = null }
       if (o.pidFile) { try { if (Number(readFileSync(o.pidFile, 'utf8')) === p.pid) rmSync(o.pidFile, { force: true }) } catch { /* no file */ } }
     })
     const url = `http://127.0.0.1:${port}`
     launchUrl = url
     const healthy = (async () => {
-      const deadline = Date.now() + (o.startTimeoutMs ?? 90_000)
+      const deadline = Date.now() + (o.startTimeoutMs ?? (ovEncoder ? 120_000 : 90_000))
       while (Date.now() < deadline) {
         try { if ((await fetch(url + '/', { signal: AbortSignal.timeout(2000) })).ok) return url } catch { /* not up yet */ }
         await new Promise((r) => setTimeout(r, 150))
@@ -212,7 +246,14 @@ export function createWhisperServer(o: Opts) {
     let up: string
     try { up = await Promise.race([healthy, gone]) } catch (e) {
       healthy.catch(() => {})
-      if (o.gpuFallback && !cpuOnly && !ended.has(p) && (p.exitCode !== null || p.signalCode !== null)) gpuOff('stopped while loading')
+      if (!ended.has(p) && (p.exitCode !== null || p.signalCode !== null)) {
+        if (ovEncoder && !openvinoOff) {
+          openvinoOff = true
+          console.warn('ASR', `${name} stopped while loading with OpenVINO; retrying without OpenVINO`)
+        } else if (o.gpuFallback && !cpuOnly) {
+          gpuOff('stopped while loading')
+        }
+      }
       p.kill('SIGKILL')
       throw e
     }
@@ -235,6 +276,10 @@ export function createWhisperServer(o: Opts) {
     get launches() { return launches },
     /** it runs without the graphics card from now on (gpuFallback) */
     get cpuOnly() { return cpuOnly },
+    /** OpenVINO device currently active on the encoder, or null */
+    get openvinoDevice() { return activeOpenVinoDevice },
+    /** OpenVINO was disabled for this server instance after a native crash while loading */
+    get openvinoDisabled() { return openvinoOff },
     /**
      * The address, starting the server if it is not running. A first start is free; starting again after the program
      * died or was killed uses one of the meeting's relaunches (3, each after a longer wait; all back after 10 minutes

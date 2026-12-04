@@ -4,9 +4,10 @@ import { basename, join, resolve } from 'node:path'
 import type { LocalModel, ModelInventory, RemoveModelResult } from '../shared/models'
 import { msg } from '../shared/i18n'
 import type { Installed } from './setup'
+import { openvinoEncoderCandidates, openvinoSidecarFiles } from './asr/openvino'
 import { fileNameFor } from './downloader'
 
-type ModelFile = { id: string; name: string; purpose: string; file: string; sha256: string }
+type ModelFile = { id: string; name: string; purpose: string; file: string; sha256: string; isWhisper?: boolean }
 export type ModelActivity = { inUse: string[]; downloads: ReadonlyMap<string, number>; busy: boolean; installed?: Installed; parakeetOff?: boolean }
 
 /** The catalog owns names and files; a new model family only needs an entry here. */
@@ -32,7 +33,7 @@ export function modelFiles(catalog: Catalog, installed?: Installed, parakeetOff 
     ...(catalog.parakeet ? [{ id: catalog.parakeet.id, name: catalog.parakeet.name,
       purpose: msg('Transcribes English and 24 other languages.'), file: join('asr', fileNameFor(catalog.parakeet.url)), sha256: catalog.parakeet.sha256 }] : []),
     ...catalog.asr.map(m => ({
-      id: m.id, name: m.name, purpose: whisperPurpose(fileNameFor(m.url)), file: join('asr', fileNameFor(m.url)), sha256: m.sha256,
+      id: m.id, name: m.name, purpose: whisperPurpose(fileNameFor(m.url)), file: join('asr', fileNameFor(m.url)), sha256: m.sha256, isWhisper: true,
     })),
     ...catalog.models.flatMap(m => m.builds.map(b => ({
       id: `${m.id}/${b.quant}`, name: m.builds.length > 1 ? `${m.name} (${b.quant})` : m.name,
@@ -73,9 +74,10 @@ export function createModelStorage(o: { dir: string; catalog: Catalog; activity(
     const inUse = new Set(activity.inUse.map(p => resolve(p)))
     const downloads = new Map([...activity.downloads].map(([p, fraction]) => [resolve(p), fraction]))
     const entries: { row: LocalModel; files: File[] }[] = []
-    const add = (model: Pick<LocalModel, 'id' | 'name' | 'purpose'>, owned: File[], using: boolean, fraction?: number) => {
+    const add = (model: Pick<LocalModel, 'id' | 'name' | 'purpose' | 'openvino'>, owned: File[], using: boolean, fraction?: number) => {
       owned.forEach(f => files.delete(f.path))
       entries.push({ files: owned, row: { id: model.id, name: model.name, purpose: model.purpose, bytes: owned.reduce((n, f) => n + f.bytes, 0), inUse: using,
+        ...(model.openvino ? { openvino: true } : {}),
         ...(fraction !== undefined ? { fraction } : {}),
         ...(using ? { blocked: 'in-use' as const } : fraction !== undefined ? { blocked: 'downloading' as const } : activity.busy ? { blocked: 'busy' as const } : {}),
       } })
@@ -86,10 +88,14 @@ export function createModelStorage(o: { dir: string; catalog: Catalog; activity(
       const verified = files.get(path)?.regular && marker?.regular && marker.bytes <= 128
         && readFileSync(marker.path, 'utf8') === (o.sha256Override ?? model.sha256)
       if (!verified && fraction === undefined && !inUse.has(path)) continue
+      const sidecars = model.isWhisper ? openvinoSidecarFiles(path) : []
       const owned = ['', '.ok', '.tested', ...(fraction !== undefined ? ['.part'] : [])]
-        .map(suffix => files.get(path + suffix)).filter((f): f is File => !!f)
+        .map(suffix => files.get(path + suffix))
+        .concat(sidecars.map(side => files.get(side)))
+        .filter((f): f is File => !!f)
       if (!owned.length && fraction === undefined) continue
-      add(model, owned, inUse.has(path), fraction)
+      const hasOpenVino = model.isWhisper && openvinoEncoderCandidates(path).some(c => files.get(c.xml)?.regular && files.get(c.bin)?.regular)
+      add({ ...model, ...(hasOpenVino ? { openvino: true } : {}) }, owned, inUse.has(path), fraction)
     }
     if (files.size) {
       const leftovers = [...files.values()]

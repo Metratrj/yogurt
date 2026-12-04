@@ -52,7 +52,7 @@ export function ModelsSettings() {
             <div className="settings-row-copy">
               <p className="settings-label settings-model-name" title={name}>{name}</p>
               <p className="settings-description">{t(model.purpose)}</p>
-              <p className="settings-description settings-model-size">{modelSize(model.bytes)}{model.inUse ? <> · {t('In use')}</> : model.blocked === 'busy' ? <> · {t('Preparing…')}</> : null}</p>
+              <p className="settings-description settings-model-size">{modelSize(model.bytes)}{model.openvino ? <> · OpenVINO</> : null}{model.inUse ? <> · {t('In use')}</> : model.blocked === 'busy' ? <> · {t('Preparing…')}</> : null}</p>
               {progress !== undefined && <>
                 <p className="settings-description">{t('Downloading · {percent}', { percent: notesPercent(model.fraction!) })}</p>
                 <div className="notes-download-progress" role="progressbar" aria-label={name} aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}>

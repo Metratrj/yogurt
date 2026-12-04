@@ -46,6 +46,8 @@ type MeasureOpts = {
   server?: (model: string) => WhisperServer
   /** where the program's pid is kept while it is timed, so one left running by a quit is cleaned up later */
   pidFile?: string
+  /** directory where OpenVINO caches compiled NPU/GPU encoder blobs */
+  openvinoCacheDir?: string
 }
 
 /** the servers being timed right now: quitting takes them along */
@@ -59,7 +61,7 @@ export function stopTiming() { for (const s of timing) s.kill(); timing.clear() 
  * meeting, #107).
  */
 export async function measureSpeed(model: string, o: MeasureOpts): Promise<{ rtf: number | null; gpuOff: boolean }> {
-  const srv = o.server?.(model) ?? createWhisperServer({ binary: o.binary, model, pidFile: o.pidFile, vadModel: o.vadModel, gpuFallback: !o.cpu, cpuOnly: o.cpu, startTimeoutMs: 180_000, backoffMs: [0], checkGpu: (url) => hearsClip(url, readWav(readFileSync(o.clip)).subarray(0, 5 * 16000)) })
+  const srv = o.server?.(model) ?? createWhisperServer({ binary: o.binary, model, pidFile: o.pidFile, vadModel: o.vadModel, gpuFallback: !o.cpu, cpuOnly: o.cpu, openvinoCacheDir: o.openvinoCacheDir, startTimeoutMs: 180_000, backoffMs: [0], checkGpu: (url) => hearsClip(url, readWav(readFileSync(o.clip)).subarray(0, 5 * 16000)) })
   const samples = readWav(readFileSync(o.clip))
   const clipMs = samples.length / 16
   timing.add(srv)

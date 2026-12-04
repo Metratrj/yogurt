@@ -167,7 +167,7 @@ export function onWhisperGpuOff(cb: () => void) { gpuOffListener = cb }
 
 /** One whisper-server while meetings need it: started (warmed up) when one starts, let go a while after the last */
 /** keepCpu: the speed check found the processor faster than the graphics here: whisper never tries the graphics */
-function serverFor(model: string, pidFile: string | undefined, make?: (model: string, pidFile?: string) => WhisperServer, o: { cpuOnly?: boolean; keepCpu?: boolean; slot?: Slot } = {}): WhisperServer {
+function serverFor(model: string, pidFile: string | undefined, make?: (model: string, pidFile?: string) => WhisperServer, o: { cpuOnly?: boolean; keepCpu?: boolean; slot?: Slot; openvinoCacheDir?: string } = {}): WhisperServer {
   clearTimeout(idleTimer)
   const slot = o.slot ?? 'whisper'
   const key = `${model}|${pidFile}`
@@ -177,7 +177,7 @@ function serverFor(model: string, pidFile: string | undefined, make?: (model: st
   // Parakeet: Metal on a Mac; on Windows and Linux always the processor, where it was timed (never Vulkan, which nobody measured)
   const srv = make ? make(model, pidFile)
     : slot === 'parakeet' ? createWhisperServer({ binary: parakeetServerPath(), engine: 'parakeet', model, pidFile, cpuOnly: process.platform !== 'darwin' })
-    : createWhisperServer({ binary: whisperServerPath(), model, pidFile, vadModel: vadModelPath(), gpuFallback: process.platform !== 'darwin' && !o.keepCpu, cpuOnly: o.cpuOnly || o.keepCpu, onGpuOff: () => gpuOffListener?.(), checkGpu: async (url) => { const clip = clipStart(); return !clip || hearsClip(url, clip) } })
+    : createWhisperServer({ binary: whisperServerPath(), model, pidFile, vadModel: vadModelPath(), gpuFallback: process.platform !== 'darwin' && !o.keepCpu, cpuOnly: o.cpuOnly || o.keepCpu, openvinoCacheDir: o.openvinoCacheDir, onGpuOff: () => gpuOffListener?.(), checkGpu: async (url) => { const clip = clipStart(); return !clip || hearsClip(url, clip) } })
   servers.set(slot, { srv, key })
   return srv
 }
@@ -254,6 +254,8 @@ export function hookTranscription(p: {
   afterMeeting?: () => boolean
   /** the meeting's folder, where the mic without echo is kept for listening back (#166); none: not kept */
   meetingDir?: (meetingId: string) => string
+  /** directory where OpenVINO caches compiled NPU/GPU encoder blobs across launches */
+  openvinoCacheDir?: string
 }): () => void {
   idleMs = p.serverIdleMs ?? SERVER_IDLE_MS
   // the echo canceller is ready long before the first meeting: the mic's copy of their voice goes before whisper reads it
@@ -295,7 +297,7 @@ export function hookTranscription(p: {
       const model = p.modelPath()
       if (model) {
         const keepCpu = !!p.cpuOnly?.()
-        let srv = serverFor(model, p.pidFile, p.server, { keepCpu })
+        let srv = serverFor(model, p.pidFile, p.server, { keepCpu, openvinoCacheDir: p.openvinoCacheDir })
         srv.resetBudget()
         // no other meeting on it: a graphics card set aside earlier gets another chance (#156: it stayed off until a restart)
         if (!sessions.size) srv.gpuAgain(later ? 'a saved recording' : 'a new meeting')
@@ -304,7 +306,7 @@ export function hookTranscription(p: {
         const pidBeside = (name: string) => (p.pidFile ? join(dirname(p.pidFile), name) : undefined)
         const pkSrv = pk && serverFor(pk.model, pidBeside('parakeet-server.pid'), p.server, { slot: 'parakeet' })
         // the small whisper, where the main one is a bigger model: on the processor on Windows and Linux (it is tiny, and the graphics card stays the main whisper's)
-        const lidSrv = pk && pk.lid !== model ? serverFor(pk.lid, pidBeside('whisper-server-lid.pid'), p.server, { slot: 'lid', keepCpu: process.platform !== 'darwin' }) : undefined
+        const lidSrv = pk && pk.lid !== model ? serverFor(pk.lid, pidBeside('whisper-server-lid.pid'), p.server, { slot: 'lid', keepCpu: process.platform !== 'darwin', openvinoCacheDir: p.openvinoCacheDir }) : undefined
         pkSrv?.resetBudget(); lidSrv?.resetBudget()
         // which engine and why, for reports: the kill switch, Parakeet not there yet, or who reads what
         console.info('ASR', `${later ? 'a saved recording' : 'meeting start'}: ${!pk ? `whisper (${basename(model)}) reads every language: ${p.parakeetOff?.() ?? (parakeetTrouble && `parakeet-server failed earlier (${parakeetTrouble}); it is tried again when Yogurt is next started`) ?? 'Parakeet is not in use on this computer (not downloaded and checked yet, or too slow here)'}`
@@ -339,7 +341,7 @@ export function hookTranscription(p: {
           if (next && [...sessions.values()].every((x) => x === s)) {
             tried.add(next); reading = next
             console.warn(`ASR ${why}: ${basename(next)} takes over for the rest of this meeting`)
-            srv = serverFor(next, p.pidFile, p.server, { cpuOnly: true, keepCpu })
+            srv = serverFor(next, p.pidFile, p.server, { cpuOnly: true, keepCpu, openvinoCacheDir: p.openvinoCacheDir })
             srv.resetBudget()
             url(srv).catch((e) => console.error('whisper-server did not start', e))
             return
